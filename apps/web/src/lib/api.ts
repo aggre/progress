@@ -1,6 +1,12 @@
+import { clearNativeSession, syncNativeSession } from './native-bridge';
+
 const configuredApi: string = (typeof import.meta.env.PUBLIC_API_BASE_URL === 'string' && import.meta.env.PUBLIC_API_BASE_URL) || 'http://127.0.0.1:8787';
 export const API_BASE_URL = configuredApi.replace(/\/+$/, '');
 export const BASE_PATH = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
+const configuredPublicAppUrl: string = typeof import.meta.env.PUBLIC_APP_URL === 'string' ? import.meta.env.PUBLIC_APP_URL.trim() : '';
+export const PUBLIC_APP_URL: string | null = configuredPublicAppUrl
+  ? (configuredPublicAppUrl.endsWith('/') ? configuredPublicAppUrl : `${configuredPublicAppUrl}/`)
+  : null;
 export const STORAGE_NAMESPACE = `little-by-little:${API_BASE_URL}:${BASE_PATH}`;
 const sessionKey = `${STORAGE_NAMESPACE}:session`;
 export const SESSION_EXPIRED_EVENT = 'little-by-little:session-expired';
@@ -10,11 +16,12 @@ export function getSession(): string | null {
   // eslint-disable-next-line functional/no-try-statements -- Unavailable browser storage means this device has no readable session.
   try { return localStorage.getItem(sessionKey); } catch { return null; }
 }
-export function saveSession(token: string) { localStorage.setItem(sessionKey, token); }
+export function saveSession(token: string) { localStorage.setItem(sessionKey, token); syncNativeSession(token, API_BASE_URL); }
 // eslint-disable-next-line functional/functional-parameters -- Sign-out clears the ambient browser session.
 export function clearSession() {
   // eslint-disable-next-line functional/no-try-statements -- Browser storage may be unavailable during sign-out.
   try { localStorage.removeItem(sessionKey); } catch { /* Already unavailable. */ }
+  clearNativeSession();
 }
 export function sessionStorageKey(value: string) { return `${STORAGE_NAMESPACE}:${value}`; }
 

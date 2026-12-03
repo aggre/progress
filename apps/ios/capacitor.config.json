@@ -1,0 +1,10 @@
+{
+  "appId": "dev.aggre.littlebylittle",
+  "appName": "Little by little",
+  "webDir": "../web/dist",
+  "ios": {
+    "contentInset": "never",
+    "allowsLinkPreview": false,
+    "backgroundColor": "#fffdfa"
+  }
+}

@@ -10,14 +10,19 @@ import { runPushReminders } from './push-scheduler';
 import { roulettes } from './roulettes';
 import { jsonObject,memberUsername,requireAuth,throttle } from './security';
 import { wallet } from './wallet';
+import { widget } from './widget';
 import type { AppEnv,ApiBindings } from './types';
 // eslint-disable-next-line functional/no-throw-statements -- Propagate unexpected D1 failures to Hono’s request error boundary without changing the original rejection.
 function rethrow(error:unknown):never { throw error; }
+function isAllowedOrigin(origin:string|undefined,env:Readonly<Pick<ApiBindings,'FRONTEND_ORIGIN'|'ALLOWED_ORIGINS'>>):boolean {
+ return !!origin&&(origin===env.FRONTEND_ORIGIN||(env.ALLOWED_ORIGINS ? env.ALLOWED_ORIGINS.split(',').some(item=>item.trim()===origin) : false));
+}
 // eslint-disable-next-line functional/prefer-immutable-types -- Retain the native Hono router instance to register HTTP middleware and routes.
 const app=new Hono<AppEnv>();
 // eslint-disable-next-line functional/no-expression-statements, functional/prefer-immutable-types -- Register the HTTP origin middleware, which updates the native Hono context and returns its dispatch completion Promise.
 app.use('*',async(c,next)=>{
  const origin=c.req.header('Origin');
+ const allowed=isAllowedOrigin(origin,c.env);
  // eslint-disable-next-line functional/no-expression-statements -- Write the HTTP response cache policy at the Hono response boundary.
  c.header('Cache-Control','no-store');
  // eslint-disable-next-line functional/no-expression-statements -- Write the HTTP content-sniffing protection at the Hono response boundary.
@@ -26,7 +31,7 @@ app.use('*',async(c,next)=>{
  c.header('Referrer-Policy','no-referrer');
  // eslint-disable-next-line functional/no-expression-statements -- Write the HTTP cache variation header for the request origin.
  c.header('Vary','Origin');
- return origin&&origin!==c.env.FRONTEND_ORIGIN
+ return origin&&!allowed
   ? c.json({error:'Request origin not allowed.'},403)
   : (
    origin&&(
@@ -36,7 +41,7 @@ app.use('*',async(c,next)=>{
     c.header('Access-Control-Max-Age','600')
    ),
    c.req.method==='OPTIONS' ? c.body(null,204)
-    : !['GET','HEAD'].includes(c.req.method)&&origin!==c.env.FRONTEND_ORIGIN
+    : !['GET','HEAD'].includes(c.req.method)&&!allowed
      ? c.json({error:'Request origin required.'},403)
      : await next()
   );
@@ -84,6 +89,8 @@ app.route('/api/mascot',mascot);
 app.route('/api/day',day);
 // eslint-disable-next-line functional/no-expression-statements -- Mount the append-only family allowance wallet router.
 app.route('/api/wallet',wallet);
+// eslint-disable-next-line functional/no-expression-statements -- Mount the authenticated widget summary router for iOS home screen widgets.
+app.route('/api/widget',widget);
 // Retain the old route while existing browser bundles refresh.
 // eslint-disable-next-line functional/no-expression-statements -- Mount the legacy schedule HTTP alias on the Hono router.
 app.route('/api/events',events);

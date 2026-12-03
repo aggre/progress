@@ -7,3 +7,4 @@ dist/
 !.env.example
 work/
 apps/api/worker-configuration.d.ts
+apps/ios/ios/

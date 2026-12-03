@@ -20,6 +20,9 @@
     "bootstrap": "node scripts/bootstrap.mjs",
     "push:keys": "node scripts/generate-push-keys.mjs",
     "deploy:api": "npm run deploy -w @little/api",
+    "ios:prepare": "npm run prepare:ios -w @little/ios",
+    "ios:sync": "npm run sync -w @little/ios",
+    "ios:open": "npm run open -w @little/ios",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "lint:report": "eslint . --format json --output-file work/eslint-report.json"

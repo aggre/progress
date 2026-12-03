@@ -1,0 +1,192 @@
+name: iOS build and TestFlight
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/ios/**
+      - apps/web/**
+      - packages/shared/**
+      - .github/workflows/ios.yml
+  pull_request:
+    paths:
+      - apps/ios/**
+      - apps/web/**
+      - packages/shared/**
+      - .github/workflows/ios.yml
+  workflow_dispatch:
+    inputs:
+      deploy_testflight:
+        description: 'Archive and upload to TestFlight (requires Apple signing secrets)'
+        type: boolean
+        default: false
+      bundle_id:
+        description: 'Override iOS Bundle ID (defaults to dev.aggre.littlebylittle)'
+        type: string
+        default: 'dev.aggre.littlebylittle'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PUBLIC_API_BASE_URL: ${{ vars.PUBLIC_API_BASE_URL || 'https://little-by-little-api.aggre-progress.workers.dev' }}
+  PUBLIC_APP_URL: ${{ vars.PUBLIC_APP_URL || 'https://aggre.github.io/progress/' }}
+  IOS_BUNDLE_ID: ${{ inputs.bundle_id || vars.IOS_BUNDLE_ID || 'dev.aggre.littlebylittle' }}
+
+jobs:
+  build-simulator:
+    name: Build iOS App & WidgetKit (Simulator)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Prepare Capacitor iOS project & WidgetKit targets
+        run: bash apps/ios/scripts/prepare-ios.sh
+      - name: Build App and LittleWidgetExtension for iOS Simulator (unsigned)
+        working-directory: apps/ios/ios/App
+        run: |
+          if [ -d "App.xcworkspace" ]; then
+            xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+          else
+            xcodebuild -project App.xcodeproj -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+          fi
+
+  deploy-testflight:
+    name: Archive & Upload to TestFlight
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_testflight == true
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify required Apple signing secrets
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
+          IOS_WIDGET_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+        run: |
+          for var in IOS_TEAM_ID IOS_DIST_CERT_P12_BASE64 IOS_DIST_CERT_PASSWORD IOS_APP_PROFILE_BASE64 IOS_WIDGET_PROFILE_BASE64 ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY_P8; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required secret: ${var}"
+              exit 1
+            fi
+          done
+      - name: Install dependencies
+        run: npm ci
+      - name: Prepare Capacitor iOS project & WidgetKit targets
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_BUILD_NUMBER: ${{ github.run_number }}
+        run: bash apps/ios/scripts/prepare-ios.sh
+      - name: Install signing certificate and provisioning profiles
+        env:
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
+          IOS_WIDGET_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
+        run: |
+          KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+
+          CERT_PATH="${RUNNER_TEMP}/dist.p12"
+          echo "${IOS_DIST_CERT_P12_BASE64}" | base64 --decode > "${CERT_PATH}"
+          security import "${CERT_PATH}" -P "${IOS_DIST_CERT_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          security set-key-partition-list -S apple-tool:,apple: -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security list-keychain -d user -s "${KEYCHAIN_PATH}"
+
+          PROFILE_DIR="${HOME}/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "${PROFILE_DIR}"
+
+          APP_PROFILE="${RUNNER_TEMP}/app.mobileprovision"
+          WIDGET_PROFILE="${RUNNER_TEMP}/widget.mobileprovision"
+          echo "${IOS_APP_PROFILE_BASE64}" | base64 --decode > "${APP_PROFILE}"
+          echo "${IOS_WIDGET_PROFILE_BASE64}" | base64 --decode > "${WIDGET_PROFILE}"
+
+          APP_UUID="$(/usr/libexec/PlistBuddy -c 'Print UUID' /dev/stdin <<< "$(security cms -D -i "${APP_PROFILE}")")"
+          APP_NAME="$(/usr/libexec/PlistBuddy -c 'Print Name' /dev/stdin <<< "$(security cms -D -i "${APP_PROFILE}")")"
+          WIDGET_UUID="$(/usr/libexec/PlistBuddy -c 'Print UUID' /dev/stdin <<< "$(security cms -D -i "${WIDGET_PROFILE}")")"
+          WIDGET_NAME="$(/usr/libexec/PlistBuddy -c 'Print Name' /dev/stdin <<< "$(security cms -D -i "${WIDGET_PROFILE}")")"
+
+          cp "${APP_PROFILE}" "${PROFILE_DIR}/${APP_UUID}.mobileprovision"
+          cp "${WIDGET_PROFILE}" "${PROFILE_DIR}/${WIDGET_UUID}.mobileprovision"
+
+          echo "APP_PROFILE_NAME=${APP_NAME}" >> "${GITHUB_ENV}"
+          echo "WIDGET_PROFILE_NAME=${WIDGET_NAME}" >> "${GITHUB_ENV}"
+      - name: Archive and export IPA
+        working-directory: apps/ios/ios/App
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          ARCHIVE_PATH="${RUNNER_TEMP}/LittleByLittle.xcarchive"
+          EXPORT_PATH="${RUNNER_TEMP}/export"
+          EXPORT_OPTIONS="${RUNNER_TEMP}/ExportOptions.plist"
+
+          cat > "${EXPORT_OPTIONS}" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${IOS_TEAM_ID}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${IOS_BUNDLE_ID}</key>
+              <string>${APP_PROFILE_NAME}</string>
+              <key>${IOS_BUNDLE_ID}.LittleWidgetExtension</key>
+              <string>${WIDGET_PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          if [ -d "App.xcworkspace" ]; then
+            xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -destination 'generic/platform=iOS' \
+              -archivePath "${ARCHIVE_PATH}" \
+              CODE_SIGN_STYLE=Manual \
+              DEVELOPMENT_TEAM="${IOS_TEAM_ID}" \
+              archive
+          else
+            xcodebuild -project App.xcodeproj -scheme App -configuration Release -destination 'generic/platform=iOS' \
+              -archivePath "${ARCHIVE_PATH}" \
+              CODE_SIGN_STYLE=Manual \
+              DEVELOPMENT_TEAM="${IOS_TEAM_ID}" \
+              archive
+          fi
+
+          xcodebuild -exportArchive \
+            -archivePath "${ARCHIVE_PATH}" \
+            -exportPath "${EXPORT_PATH}" \
+            -exportOptionsPlist "${EXPORT_OPTIONS}"
+      - name: Upload IPA to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+        run: |
+          mkdir -p "${HOME}/.appstoreconnect/private_keys"
+          printf '%s\n' "${ASC_PRIVATE_KEY_P8}" > "${HOME}/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          IPA_FILE="$(find "${RUNNER_TEMP}/export" -name '*.ipa' | head -n 1)"
+          xcrun altool --upload-app --type ios --file "${IPA_FILE}" --apiKey "${ASC_KEY_ID}" --apiIssuer "${ASC_ISSUER_ID}"

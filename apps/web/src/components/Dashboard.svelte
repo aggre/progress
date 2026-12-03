@@ -378,10 +378,34 @@
     dayBusy = true; error = '';
     // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
     try {
-      const res = await api<Readonly<{ state: DayStatePayload }>>(`/api/day/blocks?tz=${encodeURIComponent(browserZone)}`, 'POST', input);
+      const res = await api<Readonly<{ block: Readonly<{ id: string }>; state: DayStatePayload }>>(
+        `/api/day/blocks?tz=${encodeURIComponent(browserZone)}`,
+        'POST',
+        input,
+      );
       dayState = res.state;
       notify('Activity added to the day.');
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to add activity.'; }
+    finally { dayBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Create a today-only absorbent video call block and optionally start it immediately.
+  async function startVideoCall(input: DayBlockInput, startImmediately: boolean) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
+    if (dayBusy) return;
+    dayBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      const created = await api<Readonly<{ block: Readonly<{ id: string }>; state: DayStatePayload }>>(
+        `/api/day/blocks?tz=${encodeURIComponent(browserZone)}`,
+        'POST',
+        input,
+      );
+      dayState = startImmediately
+        ? await api<DayStatePayload>(`/api/day/blocks/${created.block.id}/start`, 'POST', { tz: browserZone })
+        : created.state;
+      now = Date.now();
+      notify(startImmediately ? `📞 ${input.title} started (${input.plannedDurationMin}m)` : `📞 ${input.title} added to today.`);
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to start video call.'; }
     finally { dayBusy = false; }
   }
   // eslint-disable-next-line functional/prefer-immutable-types -- Update an existing day block through the API.
@@ -774,6 +798,7 @@
         busy={dayBusy}
         walletBalanceYen={walletState?.balanceYen ?? 0}
         onopenwallet={() => { activePage = 'wallet'; }}
+        onstartvideocall={(input: DayBlockInput, immediate: boolean) => { void startVideoCall(input, immediate); }}
         onstart={(id: string) => { void startDayBlock(id); }}
         onstop={(id: string) => { void stopDayBlock(id); }}
         oncomplete={(id: string) => { void completeDayBlock(id); }}

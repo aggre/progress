@@ -122,9 +122,20 @@ export interface DayBlockInput {
   readonly rewardYen: number;
 }
 
+export type VideoCallPhase = 'idle' | 'running' | 'warning-5m' | 'time-to-finish';
+
+export interface VideoCallStatus {
+  readonly phase: VideoCallPhase;
+  readonly elapsedMin: number;
+  readonly remainingMin: number;
+  readonly overrunMin: number;
+}
+
 export const MAX_DAY_BLOCKS = 32;
 export const DEFAULT_WAKE_TIME_MIN = 7 * 60; // 07:00
 export const DEFAULT_BEDTIME_MIN = 20 * 60 + 30; // 20:30
+export const VIDEO_CALL_WARNING_MIN = 5;
+export const VIDEO_CALL_PRESET_MINUTES: Readonly<ArrayLike<number>> = [15, 30, 45, 60];
 
 export const BLOCK_ROLES: Readonly<ArrayLike<BlockRole>> = ['anchor', 'protected', 'flexible', 'absorbent'];
 export const BLOCK_KINDS: Readonly<ArrayLike<BlockKind>> = ['activity', 'video_call'];
@@ -588,3 +599,40 @@ export function validateDayBlockInput(raw: unknown): DayBlockInput | Readonly<{ 
       rewardYen,
     };
 }
+
+export function videoCallStatus(
+  block: Readonly<Pick<ComputedBlock, 'kind' | 'plannedDurationMin' | 'isRunning' | 'state'>>,
+  startedAt: string | null,
+  nowMs: number,
+): VideoCallStatus {
+  const active = block.isRunning && block.kind === 'video_call';
+  const elapsedMin = active ? computeRunningElapsedMin(startedAt, nowMs) : 0;
+  const remainingMin = active ? Math.max(0, block.plannedDurationMin - elapsedMin) : block.plannedDurationMin;
+  const overrunMin = active ? Math.max(0, Math.floor(elapsedMin - block.plannedDurationMin)) : 0;
+  const phase: VideoCallPhase = !active ? 'idle'
+    : elapsedMin >= block.plannedDurationMin || block.state === 'over-full' ? 'time-to-finish'
+    : remainingMin <= VIDEO_CALL_WARNING_MIN ? 'warning-5m'
+    : 'running';
+  return { phase, elapsedMin, remainingMin, overrunMin };
+}
+
+export function buildVideoCallBlockInput(
+  plannedStartMin: number,
+  durationMin: number,
+  dayKey: string,
+  title = 'Video call',
+): DayBlockInput {
+  return {
+    title: title.trim() || 'Video call',
+    emoji: '📞',
+    color: '#f4b8b1',
+    role: 'absorbent',
+    kind: 'video_call',
+    plannedStartMin: clamp(0, 1439, Math.round(plannedStartMin)),
+    plannedDurationMin: clamp(5, 240, Math.round(durationMin)),
+    minDurationMin: 0,
+    activeDay: dayKey,
+    rewardYen: 0,
+  };
+}
+

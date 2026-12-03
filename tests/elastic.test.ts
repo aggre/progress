@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildVideoCallBlockInput,
   computeRunningElapsedMin,
   computeRunningOverrunMin,
   formatMinutesClock,
@@ -10,6 +11,7 @@ import {
   STARTER_DAY_BLOCKS,
   validateDayBlockInput,
   validateDaySettings,
+  videoCallStatus,
   type ComputedBlock,
   type ElasticBlockInput,
 } from '@little/shared/elastic';
@@ -259,5 +261,29 @@ await test('what-if preview, live overrun helpers, clock formatting, and validat
     assert.equal('error' in validateDaySettings({ wakeTimeMin: 420, bedtimeMin: 1230, timeZone: 'Asia/Tokyo' }), false),
     assert.equal('error' in validateDaySettings({ wakeTimeMin: 1200, bedtimeMin: 1230 }), true),
     assert.equal(Array.from(STARTER_DAY_BLOCKS).every(block => !('error' in validateDayBlockInput(block))), true),
+  ];
+});
+
+// eslint-disable-next-line functional/no-expression-statements, functional/functional-parameters -- Register video-call 5-minute warning and full-screen finish state assertions.
+await test('videoCallStatus reports running, 5-minute warning, and time-to-finish phases and builder produces a valid absorbent block', () => {
+  const startIso = '2026-12-03T08:00:00.000Z';
+  const startMs = Date.parse(startIso);
+  const runningCall: Readonly<{ kind: 'video_call'; plannedDurationMin: number; isRunning: boolean; state: 'normal' }> = {
+    kind: 'video_call', plannedDurationMin: 30, isRunning: true, state: 'normal',
+  };
+  const built = buildVideoCallBlockInput(17 * 60, 30, '2026-12-03', 'Call with Mia');
+
+  return void [
+    assert.equal(videoCallStatus({ ...runningCall, isRunning: false }, startIso, startMs + 10 * 60_000).phase, 'idle'),
+    assert.equal(videoCallStatus(runningCall, startIso, startMs + 20 * 60_000).phase, 'running'),
+    assert.equal(videoCallStatus(runningCall, startIso, startMs + 25 * 60_000).phase, 'warning-5m'),
+    assert.equal(videoCallStatus(runningCall, startIso, startMs + 28 * 60_000).phase, 'warning-5m'),
+    assert.equal(videoCallStatus(runningCall, startIso, startMs + 30 * 60_000).phase, 'time-to-finish'),
+    assert.equal(videoCallStatus(runningCall, startIso, startMs + 45 * 60_000).overrunMin, 15),
+    assert.equal(videoCallStatus({ ...runningCall, state: 'over-full' }, startIso, startMs + 10 * 60_000).phase, 'time-to-finish'),
+    assert.equal(built.role, 'absorbent'),
+    assert.equal(built.kind, 'video_call'),
+    assert.equal(built.minDurationMin, 0),
+    assert.equal('error' in validateDayBlockInput(built), false),
   ];
 });

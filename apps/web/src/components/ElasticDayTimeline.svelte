@@ -1,6 +1,7 @@
 <script lang="ts">
   import { palette } from '@little/shared/events';
   import {
+    buildVideoCallBlockInput,
     computeRunningElapsedMin,
     computeRunningOverrunMin,
     formatMinutesClock,
@@ -8,6 +9,8 @@
     parseClockMinutes,
     previewWhatIfDay,
     recomputeElasticDay,
+    VIDEO_CALL_PRESET_MINUTES,
+    videoCallStatus,
     type BlockKind,
     type BlockRole,
     type ComputedBlock,
@@ -20,6 +23,7 @@
   } from '@little/shared/elastic';
 
   import { formatYen } from '@little/shared/wallet';
+  import VideoCallOverlay from './VideoCallOverlay.svelte';
 
   let {
     dayState,
@@ -27,6 +31,7 @@
     busy,
     walletBalanceYen = 0,
     onopenwallet,
+    onstartvideocall,
     onstart,
     onstop,
     oncomplete,
@@ -40,6 +45,7 @@
     busy: boolean;
     walletBalanceYen?: number;
     onopenwallet?: () => void;
+    onstartvideocall?: (input: DayBlockInput, startImmediately: boolean) => void;
     onstart: (blockId: string) => void;
     onstop: (blockId: string) => void;
     oncomplete: (blockId: string) => void;
@@ -66,6 +72,10 @@
   let selectedBlockId = $state<string | null>(null);
   let whatIfBlockId = $state<string | null>(null);
   let whatIfMinutes = $state(60);
+  let callLauncherOpen = $state(false);
+  let callTitle = $state('Video call');
+  let callMinutes = $state(30);
+  let dismissedCallRunKey = $state<string | null>(null);
   let parentOpen = $state(false);
   let editingBlockId = $state<string | null>(null);
   let formTitle = $state('');
@@ -146,6 +156,26 @@
         runningBlockId: liveRunningBlock?.id ?? null,
         overrunMin: liveOverrunMin,
       }),
+  );
+
+  const runningComputedBlock = $derived(
+    liveRunningBlock ? Array.from(layout.blocks).find(block => block.id === liveRunningBlock.id) ?? null : null,
+  );
+  const activeCallStatus = $derived(
+    runningComputedBlock && liveRunningRun
+      ? videoCallStatus(runningComputedBlock, liveRunningRun.startedAt, now)
+      : null,
+  );
+  const activeCallRunKey = $derived(
+    liveRunningRun && liveRunningBlock ? `${liveRunningBlock.id}:${liveRunningRun.startedAt ?? ''}` : null,
+  );
+  const showCallFinishOverlay = $derived(
+    Boolean(
+      runningComputedBlock
+      && activeCallStatus?.phase === 'time-to-finish'
+      && activeCallRunKey
+      && dismissedCallRunKey !== activeCallRunKey,
+    ),
   );
 
   const barBlocks: Readonly<ArrayLike<ComputedBlock>> = $derived(
@@ -289,6 +319,14 @@
     void (editingBlockId ? onupdateblock(editingBlockId, payload) : oncreateblock(payload));
     resetBlockForm();
   }
+  function launchVideoCall(startImmediately: boolean) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Wait until day state is loaded before creating a today-only video call block.
+    if (!dayState) return;
+    const startMin = Math.max(settings.wakeTimeMin, Math.min(settings.bedtimeMin - 5, Math.floor(nowMin)));
+    const payload = buildVideoCallBlockInput(startMin, callMinutes, dayState.dayKey, callTitle);
+    callLauncherOpen = false;
+    void (onstartvideocall ? onstartvideocall(payload, startImmediately) : oncreateblock(payload));
+  }
 </script>
 
 <!-- eslint-disable functional/functional-parameters -- Interactive timeline buttons, sliders, and parent schedule form update local preview/editor state. -->
@@ -299,6 +337,14 @@
       <h1 id="day-heading">One day, one bar<span class="heading-dot">.</span></h1>
     </div>
     <div class="header-actions">
+      <button
+        type="button"
+        class="call-toggle"
+        class:active={callLauncherOpen}
+        onclick={() => { callLauncherOpen = !callLauncherOpen; }}
+      >
+        📞 Video call
+      </button>
       {#if onopenwallet}
         <button type="button" class="wallet-pill" onclick={onopenwallet}>
           🪙 {formatYen(walletBalanceYen)}
@@ -309,6 +355,44 @@
       </button>
     </div>
   </header>
+
+  {#if callLauncherOpen}
+    <div class="call-launcher" role="region" aria-label="Add a video call">
+      <div class="call-launcher-top">
+        <strong>📞 Start an absorbent video call</strong>
+        <span class="call-launcher-note">5-min gentle heads-up · clear finish screen · no cut-off</span>
+      </div>
+      <div class="call-presets">
+        {#each Array.from(VIDEO_CALL_PRESET_MINUTES) as mins (mins)}
+          <button
+            type="button"
+            class="call-preset-btn"
+            class:selected={callMinutes === mins}
+            onclick={() => { callMinutes = mins; }}
+          >{mins} min</button>
+        {/each}
+        <input class="call-name-in" bind:value={callTitle} maxlength="60" placeholder="Video call" aria-label="Video call name" />
+      </div>
+      <div class="call-launcher-actions">
+        <button type="button" class="btn-start" disabled={busy || !dayState} onclick={() => launchVideoCall(true)}>
+          ▶ Start {callMinutes}m call now
+        </button>
+        <button type="button" class="btn-soft" disabled={busy || !dayState} onclick={() => launchVideoCall(false)}>
+          ＋ Add to today’s bar
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if runningComputedBlock && activeCallStatus?.phase === 'warning-5m'}
+    <div class="call-warning-banner" role="status" aria-live="polite">
+      <span class="warning-icon" aria-hidden="true">📞</span>
+      <span>
+        <strong>Gentle 5-minute heads-up:</strong>
+        about <b>{Math.max(1, Math.ceil(activeCallStatus.remainingMin))} min</b> left on {runningComputedBlock.title}. Start saying goodbye soon!
+      </span>
+    </div>
+  {/if}
 
   {#if layout.borrowed}
     <div class="borrowed-banner" class:is-overfull={layout.overFull} role="status" aria-live="polite">
@@ -327,6 +411,10 @@
       </div>
       {#if isPreviewing}
         <button type="button" class="preview-exit" onclick={closeWhatIf}>Reset preview</button>
+      {:else if runningComputedBlock && activeCallStatus?.phase === 'time-to-finish' && !showCallFinishOverlay}
+        <button type="button" class="preview-exit" onclick={() => { dismissedCallRunKey = null; }}>
+          📞 Finish screen
+        </button>
       {/if}
     </div>
   {:else if isPreviewing && whatIfTarget}
@@ -697,6 +785,18 @@
       </div>
     </section>
   {/if}
+
+  {#if showCallFinishOverlay && runningComputedBlock && activeCallStatus}
+    <VideoCallOverlay
+      title={runningComputedBlock.title}
+      overrunMin={activeCallStatus.overrunMin}
+      borrowed={layout.borrowed}
+      bedtimeSlipMin={layout.bedtimeSlipMin}
+      {busy}
+      onfinish={() => { dismissedCallRunKey = activeCallRunKey; oncomplete(runningComputedBlock.id); }}
+      ondismiss={() => { dismissedCallRunKey = activeCallRunKey; }}
+    />
+  {/if}
 </section>
 
 <style>
@@ -706,6 +806,18 @@
   h1 { margin: 0; font-size: 32px; font-weight: 800; letter-spacing: -.9px; line-height: 1.1; }
   .heading-dot { color: var(--rose-ink); }
   .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .call-toggle { border: 1.5px solid var(--primary-border); background: var(--surface-pink); color: var(--rose-ink); border-radius: 999px; padding: 8px 15px; font-size: 13px; font-weight: 800; }
+  .call-toggle:hover, .call-toggle.active { background: var(--pastel-pink); color: var(--ink); }
+  .call-launcher { background: var(--surface-pink); border: 2px solid var(--pastel-pink); border-radius: 24px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .call-launcher-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 15px; }
+  .call-launcher-note { font-size: 12px; font-weight: 700; color: var(--text-secondary); }
+  .call-presets { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .call-preset-btn { border: 1.5px solid var(--primary-border); background: var(--surface); border-radius: 999px; padding: 8px 14px; font-size: 13px; font-weight: 800; }
+  .call-preset-btn.selected { background: var(--rose-ink); border-color: var(--rose-ink); color: #fff; }
+  .call-name-in { flex: 1; min-width: 150px; border: 1.5px solid var(--border-strong); border-radius: 12px; padding: 8px 12px; background: var(--surface); font-size: 14px; color: var(--ink); }
+  .call-launcher-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+  .call-warning-banner { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-radius: 20px; background: #fff9db; border: 2px solid #eab308; font-size: 14px; font-weight: 700; color: var(--ink); }
+  .warning-icon { font-size: 22px; line-height: 1; }
   .wallet-pill { border: 1.5px solid #e6c25b; background: #fff9e3; color: var(--ink); border-radius: 999px; padding: 8px 15px; font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
   .wallet-pill:hover { background: var(--pastel-lemon); }
   .reward-badge { font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 999px; background: #fff9e3; border: 1px solid #e6c25b; color: #7c5800; }

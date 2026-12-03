@@ -14,6 +14,14 @@
     type SpringFeel,
   } from '@little/shared/mascot';
 
+  import {
+    computeRunningOverrunMin,
+    formatMinutesClock,
+    type DayBlockInput,
+    type DaySettings,
+    type DayStatePayload,
+  } from '@little/shared/elastic';
+
   import type { Identity, ScheduleRecord } from '@little/shared/api';
   import { api, BASE_PATH } from '../lib/api';
   import SettingsPanel from './SettingsPanel.svelte';
@@ -21,8 +29,9 @@
   import RouletteLibrary from './RouletteLibrary.svelte';
   import QuickTimerPanel from './QuickTimerPanel.svelte';
   import PetalMascot from './PetalMascot.svelte';
+  import ElasticDayTimeline from './ElasticDayTimeline.svelte';
   type EventRow = Readonly<ScheduleRecord & { timing: ReturnType<typeof cycle> }>;
-  type FeaturePage = 'home' | 'timer' | 'progress' | 'roulette';
+  type FeaturePage = 'home' | 'day' | 'timer' | 'progress' | 'roulette';
   let { identity, onlogout, onfamily }: { identity: Identity; onlogout: () => void; onfamily: () => void } = $props();
 
   let activePage = $state<FeaturePage>('home');
@@ -75,6 +84,10 @@
   let goalError = $state('');
   let claimingEvents: Readonly<Record<string, boolean>> = {};
 
+  // Elastic day timeline state
+  let dayState = $state<DayStatePayload | null>(null);
+  let dayBusy = $state(false);
+
   const emojis: Readonly<Record<number, string>> = Object.fromEntries(['✨','🎯','🌿','☀️','🌙','🎉','🎂','✈️','📚','💻','🏃','☕','❤️','☘️','⏱️','🏖️'].entries());
   const timeZones: Readonly<Record<number, string>> = Object.fromEntries([...new Set(['Asia/Tokyo', Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', ...Intl.supportedValuesOf('timeZone')])].entries());
   const rows: Readonly<Record<number, EventRow>> = $derived(Object.fromEntries(events.map((e:Readonly<ScheduleRecord>): EventRow=>({...e, timing:cycle(e,now)})).entries()));
@@ -93,6 +106,15 @@
   const next = $derived(sortBy((event: EventRow)=>event.timing.end,Object.values(active))[0]);
   const clockDate = $derived(new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',timeZone:'Asia/Tokyo'}).format(now));
   const clockTime = $derived(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'Asia/Tokyo'}).format(now));
+  const runningDayRun = $derived(dayState ? Array.from(dayState.runs).find(run => run.status === 'running') ?? null : null);
+  const runningDayBlock = $derived(
+    runningDayRun && dayState ? Array.from(dayState.blocks).find(block => block.id === runningDayRun.blockId) ?? null : null,
+  );
+  const runningDayOverrun = $derived(
+    runningDayBlock && runningDayRun
+      ? computeRunningOverrunMin(runningDayBlock.plannedDurationMin, runningDayRun.startedAt, now)
+      : 0,
+  );
   const mascotProfile = $derived<MascotProfile>(mascot?.profile ?? {
     xp: 0,
     streak: 0,
@@ -111,17 +133,19 @@
 
   function dateLabel(value: number, timeZone: string) { return new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZone}).format(value); }
   function notify(message: string) { toast=message; clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast='',4000); }
-  // eslint-disable-next-line functional/functional-parameters, functional/prefer-immutable-types -- Load schedules and mascot state for the current browser session through the API.
+  // eslint-disable-next-line functional/functional-parameters, functional/prefer-immutable-types -- Load schedules, mascot state, and elastic day schedule for the current browser session.
   async function load() {
     error='';
-    // eslint-disable-next-line functional/no-try-statements -- Handle schedule and mascot API failures and always clear the browser loading state.
+    // eslint-disable-next-line functional/no-try-statements -- Handle schedule, mascot, and day API failures and always clear loading state.
     try {
-      const [scheduleRes, mascotRes] = await Promise.all([
+      const [scheduleRes, mascotRes, dayRes] = await Promise.all([
         api<Readonly<{ events: Readonly<ArrayLike<ScheduleRecord>> }>>('/api/schedules'),
         api<MascotStatePayload>(`/api/mascot?tz=${encodeURIComponent(browserZone)}`).catch(always(null)),
+        api<DayStatePayload>(`/api/day?tz=${encodeURIComponent(browserZone)}`).catch(always(null)),
       ]);
       events = Array.from(scheduleRes.events);
       void (mascotRes && (mascot = mascotRes));
+      void (dayRes && (dayState = dayRes));
     } catch(e) { error=e instanceof Error ? e.message : 'Unable to load events.'; }
     finally { loading=false; }
   }
@@ -248,6 +272,103 @@
       mascot = await api<MascotStatePayload>('/api/mascot/preferences', 'POST', { springFeel: feel, tz: browserZone });
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to update bounce feel.'; }
     finally { mascotBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Start an elastic day block through the API.
+  async function startDayBlock(blockId: string) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
+    if (dayBusy) return;
+    dayBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      dayState = await api<DayStatePayload>(`/api/day/blocks/${blockId}/start`, 'POST', { tz: browserZone });
+      now = Date.now();
+      notify('Activity started!');
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to start activity.'; }
+    finally { dayBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Reset a running or done day block back to pending.
+  async function stopDayBlock(blockId: string) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
+    if (dayBusy) return;
+    dayBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      dayState = await api<DayStatePayload>(`/api/day/blocks/${blockId}/stop`, 'POST', { tz: browserZone });
+      now = Date.now();
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to reset activity.'; }
+    finally { dayBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Complete a day block through the API.
+  async function completeDayBlock(blockId: string) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
+    if (dayBusy) return;
+    dayBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      const res = await api<Readonly<{ creditedYen: number; bonusYen: number; state: DayStatePayload }>>(
+        `/api/day/blocks/${blockId}/complete`,
+        'POST',
+        { tz: browserZone },
+      );
+      dayState = res.state;
+      now = Date.now();
+      notify('Nice job! Activity finished.');
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to finish activity.'; }
+    finally { dayBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Save wake-up and bedtime anchors through the API.
+  async function saveDaySettings(nextSettings: DaySettings) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
+    if (dayBusy) return;
+    dayBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      dayState = await api<DayStatePayload>('/api/day/settings', 'PUT', nextSettings);
+      notify('Day hours updated.');
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to save day hours.'; }
+    finally { dayBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Create a day block through the API.
+  async function createDayBlock(input: DayBlockInput) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
+    if (dayBusy) return;
+    dayBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      const res = await api<Readonly<{ state: DayStatePayload }>>(`/api/day/blocks?tz=${encodeURIComponent(browserZone)}`, 'POST', input);
+      dayState = res.state;
+      notify('Activity added to the day.');
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to add activity.'; }
+    finally { dayBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Update an existing day block through the API.
+  async function updateDayBlock(blockId: string, input: DayBlockInput) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
+    if (dayBusy) return;
+    dayBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      dayState = await api<DayStatePayload>(`/api/day/blocks/${blockId}?tz=${encodeURIComponent(browserZone)}`, 'PUT', input);
+      notify('Activity updated.');
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to update activity.'; }
+    finally { dayBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Delete a day block through the API.
+  async function deleteDayBlock(blockId: string) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
+    if (dayBusy) return;
+    dayBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      await api(`/api/day/blocks/${blockId}`, 'DELETE');
+      dayState = dayState ? {
+        ...dayState,
+        blocks: Array.from(dayState.blocks).filter(b => b.id !== blockId),
+        runs: Array.from(dayState.runs).filter(r => r.blockId !== blockId),
+      } : null;
+      notify('Activity removed.');
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to delete activity.'; }
+    finally { dayBusy = false; }
   }
   onMount(()=>{
     void load();
@@ -481,6 +602,30 @@
           {/if}
         </section>
 
+        <button type="button" class="day-hero-card" class:is-over={runningDayOverrun > 0} onclick={() => { activePage = 'day'; }}>
+          <div class="day-hero-left">
+            <span class="day-hero-icon" aria-hidden="true">🌈</span>
+            <div class="day-hero-copy">
+              <h2>Today’s Elastic Day</h2>
+              <p>
+                {#if runningDayBlock}
+                  Now: <strong>{runningDayBlock.emoji} {runningDayBlock.title}</strong>
+                  {#if runningDayOverrun > 0}
+                    <span class="hero-overrun">+{runningDayOverrun} min</span>
+                  {/if}
+                {:else if dayState}
+                  {formatMinutesClock(dayState.settings.wakeTimeMin)} – {formatMinutesClock(dayState.settings.bedtimeMin)} · {dayState.blocks.length} activities
+                {:else}
+                  See how every minute fits before bedtime
+                {/if}
+              </p>
+            </div>
+          </div>
+          <span class="tile-pill" class:is-live={Boolean(runningDayBlock)}>
+            {runningDayBlock ? 'Live →' : 'Open bar →'}
+          </span>
+        </button>
+
         <div class="tile-grid" role="navigation" aria-label="Choose a feature">
           <button type="button" class="feature-tile tile-timer" onclick={() => { activePage = 'timer'; }}>
             <span class="tile-bubble" aria-hidden="true">⏱️</span>
@@ -559,6 +704,19 @@
         {/if}
       </section>
       <!-- eslint-enable functional/functional-parameters -->
+    {:else if activePage === 'day'}
+      <ElasticDayTimeline
+        {dayState}
+        {now}
+        busy={dayBusy}
+        onstart={(id: string) => { void startDayBlock(id); }}
+        onstop={(id: string) => { void stopDayBlock(id); }}
+        oncomplete={(id: string) => { void completeDayBlock(id); }}
+        onsavesettings={(s: DaySettings) => { void saveDaySettings(s); }}
+        oncreateblock={(input: DayBlockInput) => { void createDayBlock(input); }}
+        onupdateblock={(id: string, input: DayBlockInput) => { void updateDayBlock(id, input); }}
+        ondeleteblock={(id: string) => { void deleteDayBlock(id); }}
+      />
     {:else if activePage === 'timer'}
       <QuickTimerPanel
         events={rows}
@@ -721,6 +879,16 @@
   .goal-add-submit{border:1px solid var(--primary-border);border-radius:10px;background:var(--primary);color:var(--ink);padding:9px 14px;font-size:12px;font-weight:800}
   .goal-add-submit:hover:not(:disabled){background:var(--primary-hover)}
   .goal-error{margin:0;font-size:11px;color:var(--danger)}
+
+  .day-hero-card{width:100%;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:18px 22px;border-radius:26px;border:2px solid var(--pastel-apricot);background:linear-gradient(120deg,var(--surface) 0%,var(--surface-soft) 55%,#fff4e6 100%);box-shadow:0 8px 24px var(--shadow-soft);text-align:left;transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
+  .day-hero-card:hover{transform:translateY(-3px);border-color:var(--rose-ink);box-shadow:0 14px 30px var(--shadow)}
+  .day-hero-card.is-over{border-color:#d95757;background:#fff0ed}
+  .day-hero-left{display:flex;align-items:center;gap:14px;min-width:0}
+  .day-hero-icon{width:54px;height:54px;border-radius:18px;background:var(--surface);border:1.5px solid var(--border);display:grid;place-items:center;font-size:28px;flex-shrink:0}
+  .day-hero-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+  .day-hero-copy h2{margin:0;font-size:21px;font-weight:800;letter-spacing:-.4px}
+  .day-hero-copy p{margin:0;font-size:13px;font-weight:700;color:var(--text-secondary);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .hero-overrun{padding:2px 8px;border-radius:999px;background:#d95757;color:#fff;font-size:12px;font-weight:800}
 
   .tile-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;width:100%}
   .feature-tile{text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:14px;padding:24px 20px 20px;border-radius:28px;border:2px solid var(--border);background:var(--surface);box-shadow:0 8px 24px var(--shadow-soft);transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}

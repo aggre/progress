@@ -28,7 +28,7 @@ async function fixture(t:TestContext){
  // eslint-disable-next-line functional/prefer-immutable-types -- Retain the native D1 database handle used by this isolated test environment.
  const db=await mf.getD1Database('DB');
  // eslint-disable-next-line functional/no-loop-statements -- Read and apply migration files in order against this isolated D1 environment.
- for(const file of ['0001_events.sql','0002_family_auth.sql','0003_web_push.sql','0004_roulettes.sql','0005_activity_plans.sql','0006_mascot.sql']){
+ for(const file of ['0001_events.sql','0002_family_auth.sql','0003_web_push.sql','0004_roulettes.sql','0005_activity_plans.sql','0006_mascot.sql','0007_elastic_day.sql']){
   const source=await readFile(new URL('../migrations/'+file,import.meta.url),'utf8');
   const migration=source.split('\n').reduce(migrationLine,{pending:'',statements:{},count:0});
   // eslint-disable-next-line functional/no-loop-statements -- Await each D1 schema write before applying dependent migration statements.
@@ -494,5 +494,69 @@ await test('mascot state is per-user, tracks growth and daily fatigue, and claim
  assert.equal(rolled.profile.napping, false);
  assert.equal(rolled.profile.streak, 1);
  assert.equal(rolled.profile.xp, claim1.state.profile.xp);
+});
+
+await test('elastic day schedule is shared across the family and persists settings, blocks, and live runs', async (t) => {
+ const f = await fixture(t);
+ const parent = await f.challenge('day-parent');
+ await f.bootstrap(parent, 'day-parent');
+ assert.equal((await f.request('/api/family/members', 'POST', { username: 'day-kid' }, parent.sessionToken)).status, 201);
+ const kid = await f.challenge('day-kid');
+ assert.equal((await f.request(`/api/auth/challenges/${kid.id}/approve`, 'POST', { approvalToken: kid.approvalToken }, parent.sessionToken)).status, 200);
+
+ // Unauthenticated requests are rejected.
+ assert.equal((await f.request('/api/day')).status, 401);
+
+ // First read seeds starter blocks and default wake/bedtime settings.
+ const initialRes = await f.request('/api/day?tz=Asia/Tokyo', 'GET', undefined, parent.sessionToken);
+ assert.equal(initialRes.status, 200);
+ const initial = await initialRes.json() as {
+  dayKey: string;
+  settings: { wakeTimeMin: number; bedtimeMin: number; timeZone: string };
+  blocks: Array<{ id: string; title: string; role: string; plannedStartMin: number; plannedDurationMin: number; minDurationMin: number }>;
+  runs: Array<{ blockId: string; status: string; startedAt: string | null }>;
+ };
+ assert.equal(initial.settings.wakeTimeMin, 420);
+ assert.equal(initial.settings.bedtimeMin, 1230);
+ assert.ok(initial.blocks.length >= 5);
+
+ // Update wake/bedtime settings and verify the child sees the same shared schedule.
+ const settingsRes = await f.request('/api/day/settings', 'PUT', { wakeTimeMin: 450, bedtimeMin: 1260, timeZone: 'Asia/Tokyo' }, parent.sessionToken);
+ assert.equal(settingsRes.status, 200);
+ const kidView = await (await f.request('/api/day?tz=Asia/Tokyo', 'GET', undefined, kid.sessionToken)).json() as typeof initial;
+ assert.equal(kidView.settings.wakeTimeMin, 450);
+ assert.equal(kidView.settings.bedtimeMin, 1260);
+ assert.equal(kidView.blocks.length, initial.blocks.length);
+
+ // Create a today-only video call block, start it, verify only one block runs at a time, then complete it.
+ const createRes = await f.request('/api/day/blocks', 'POST', {
+  title: 'Video call', emoji: '📞', color: '#f4b8b1', role: 'absorbent', kind: 'video_call',
+  plannedStartMin: 1020, plannedDurationMin: 30, minDurationMin: 0, activeDay: initial.dayKey,
+ }, parent.sessionToken);
+ assert.equal(createRes.status, 201);
+ const { block: callBlock } = await createRes.json() as { block: { id: string } };
+
+ const startRes = await f.request(`/api/day/blocks/${callBlock.id}/start`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken);
+ assert.equal(startRes.status, 200);
+ const started = await startRes.json() as typeof initial;
+ const callRun = started.runs.find(r => r.blockId === callBlock.id);
+ assert.equal(callRun?.status, 'running');
+ assert.ok(callRun?.startedAt);
+
+ // Starting another block automatically clears the first running status.
+ const otherBlock = initial.blocks.find(b => b.role === 'flexible')!;
+ const startOther = await (await f.request(`/api/day/blocks/${otherBlock.id}/start`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).json() as typeof initial;
+ assert.equal(startOther.runs.filter(r => r.status === 'running').length, 1);
+ assert.equal(startOther.runs.find(r => r.blockId === otherBlock.id)?.status, 'running');
+
+ // Completing a block persists status = done.
+ const completeRes = await f.request(`/api/day/blocks/${otherBlock.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken);
+ assert.equal(completeRes.status, 200);
+ const completed = await completeRes.json() as { state: typeof initial };
+ assert.equal(completed.state.runs.find(r => r.blockId === otherBlock.id)?.status, 'done');
+
+ // Stopping/resetting and deleting a block work cleanly.
+ assert.equal((await f.request(`/api/day/blocks/${otherBlock.id}/stop`, 'POST', { tz: 'Asia/Tokyo' }, parent.sessionToken)).status, 200);
+ assert.equal((await f.request(`/api/day/blocks/${callBlock.id}`, 'DELETE', undefined, parent.sessionToken)).status, 200);
 });
 /* eslint-enable functional/no-expression-statements, functional/prefer-immutable-types */

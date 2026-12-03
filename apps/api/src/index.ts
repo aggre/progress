@@ -2,6 +2,7 @@ import type { Identity } from '@little/shared/api';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { auth } from './auth';
+import { day } from './day';
 import { events } from './events';
 import { mascot } from './mascot';
 import { push } from './push';
@@ -78,6 +79,8 @@ app.route('/api/schedules',events);
 app.route('/api/roulettes',roulettes);
 // eslint-disable-next-line functional/no-expression-statements -- Mount the per-user mascot companion router.
 app.route('/api/mascot',mascot);
+// eslint-disable-next-line functional/no-expression-statements -- Mount the family elastic day timeline router.
+app.route('/api/day',day);
 // Retain the old route while existing browser bundles refresh.
 // eslint-disable-next-line functional/no-expression-statements -- Mount the legacy schedule HTTP alias on the Hono router.
 app.route('/api/events',events);

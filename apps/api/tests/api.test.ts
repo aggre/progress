@@ -28,7 +28,7 @@ async function fixture(t:TestContext){
  // eslint-disable-next-line functional/prefer-immutable-types -- Retain the native D1 database handle used by this isolated test environment.
  const db=await mf.getD1Database('DB');
  // eslint-disable-next-line functional/no-loop-statements -- Read and apply migration files in order against this isolated D1 environment.
- for(const file of ['0001_events.sql','0002_family_auth.sql','0003_web_push.sql','0004_roulettes.sql','0005_activity_plans.sql','0006_mascot.sql','0007_elastic_day.sql']){
+ for(const file of ['0001_events.sql','0002_family_auth.sql','0003_web_push.sql','0004_roulettes.sql','0005_activity_plans.sql','0006_mascot.sql','0007_elastic_day.sql','0008_allowance_wallet.sql']){
   const source=await readFile(new URL('../migrations/'+file,import.meta.url),'utf8');
   const migration=source.split('\n').reduce(migrationLine,{pending:'',statements:{},count:0});
   // eslint-disable-next-line functional/no-loop-statements -- Await each D1 schema write before applying dependent migration statements.
@@ -558,5 +558,78 @@ await test('elastic day schedule is shared across the family and persists settin
  // Stopping/resetting and deleting a block work cleanly.
  assert.equal((await f.request(`/api/day/blocks/${otherBlock.id}/stop`, 'POST', { tz: 'Asia/Tokyo' }, parent.sessionToken)).status, 200);
  assert.equal((await f.request(`/api/day/blocks/${callBlock.id}`, 'DELETE', undefined, parent.sessionToken)).status, 200);
+});
+
+await test('allowance wallet credits block rewards and day-complete bonus idempotently and records append-only parent payouts', async (t) => {
+ const f = await fixture(t);
+ const parent = await f.challenge('wallet-parent');
+ await f.bootstrap(parent, 'wallet-parent');
+ assert.equal((await f.request('/api/family/members', 'POST', { username: 'wallet-kid' }, parent.sessionToken)).status, 201);
+ const kid = await f.challenge('wallet-kid');
+ assert.equal((await f.request(`/api/auth/challenges/${kid.id}/approve`, 'POST', { approvalToken: kid.approvalToken }, parent.sessionToken)).status, 200);
+
+ // Unauthenticated requests rejected.
+ assert.equal((await f.request('/api/wallet')).status, 401);
+
+ // Initial wallet starts at 0 yen with default 50 yen day-complete bonus.
+ const initialWallet = await (await f.request('/api/wallet', 'GET', undefined, kid.sessionToken)).json() as {
+  balanceYen: number;
+  settings: { dayCompleteBonusYen: number; goalName: string; goalEmoji: string; goalTargetYen: number };
+  transactions: Array<{ id: string; kind: string; amountYen: number; label: string }>;
+ };
+ assert.equal(initialWallet.balanceYen, 0);
+ assert.equal(initialWallet.settings.dayCompleteBonusYen, 50);
+
+ // Update savings goal and custom day-complete bonus.
+ const goalRes = await f.request('/api/wallet/goal', 'PUT', {
+  goalName: 'Craft kit', goalEmoji: '🎨', goalTargetYen: 500, dayCompleteBonusYen: 40,
+ }, parent.sessionToken);
+ assert.equal(goalRes.status, 200);
+ const withGoal = await goalRes.json() as typeof initialWallet;
+ assert.equal(withGoal.settings.goalName, 'Craft kit');
+ assert.equal(withGoal.settings.goalTargetYen, 500);
+ assert.equal(withGoal.settings.dayCompleteBonusYen, 40);
+
+ // Seed starter day blocks (Homework ¥30, Crafts ¥20, Dance ¥30, Free play ¥0, plus anchors).
+ const day = await (await f.request('/api/day?tz=Asia/Tokyo', 'GET', undefined, kid.sessionToken)).json() as {
+  blocks: Array<{ id: string; title: string; role: string; rewardYen: number }>;
+ };
+ const nonAnchors = day.blocks.filter(b => b.role !== 'anchor');
+ assert.ok(nonAnchors.length >= 4);
+
+ // Completing the first rewarded block credits its reward once (idempotent on retry/undo).
+ const homework = nonAnchors.find(b => b.rewardYen > 0)!;
+ const firstDone = await (await f.request(`/api/day/blocks/${homework.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).json() as {
+  creditedYen: number; bonusYen: number; wallet: typeof initialWallet;
+ };
+ assert.equal(firstDone.creditedYen, homework.rewardYen);
+ assert.equal(firstDone.bonusYen, 0);
+ assert.equal(firstDone.wallet.balanceYen, homework.rewardYen);
+
+ // Undo and re-complete does NOT double-credit or deduct money.
+ await f.request(`/api/day/blocks/${homework.id}/stop`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken);
+ const retryDone = await (await f.request(`/api/day/blocks/${homework.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).json() as typeof firstDone;
+ assert.equal(retryDone.creditedYen, 0);
+ assert.equal(retryDone.wallet.balanceYen, homework.rewardYen);
+
+ // Complete all remaining non-anchor blocks -> earns their rewards + the ¥40 day-complete bonus exactly once.
+ const expectedBlockSum = nonAnchors.reduce((sum, b) => sum + b.rewardYen, 0);
+ // eslint-disable-next-line functional/no-loop-statements -- Complete each remaining planned activity sequentially through the API.
+ for (const block of nonAnchors.filter(b => b.id !== homework.id)) {
+  await f.request(`/api/day/blocks/${block.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken);
+ }
+ const afterAll = await (await f.request('/api/wallet', 'GET', undefined, kid.sessionToken)).json() as typeof initialWallet;
+ assert.equal(afterAll.balanceYen, expectedBlockSum + 40);
+ assert.equal(afterAll.transactions.filter(tx => tx.kind === 'bonus').length, 1);
+
+ // Parent cannot pay out more than the balance, and valid payouts append a payout entry and reduce balance.
+ assert.equal((await f.request('/api/wallet/payout', 'POST', { amountYen: afterAll.balanceYen + 10 }, parent.sessionToken)).status, 400);
+ const payoutRes = await f.request('/api/wallet/payout', 'POST', { amountYen: 50, label: 'Sunday cash' }, parent.sessionToken);
+ assert.equal(payoutRes.status, 201);
+ const afterPayout = await payoutRes.json() as typeof initialWallet;
+ assert.equal(afterPayout.balanceYen, expectedBlockSum + 40 - 50);
+ assert.equal(afterPayout.transactions[0]?.kind, 'payout');
+ assert.equal(afterPayout.transactions[0]?.amountYen, 50);
+ assert.equal(afterPayout.transactions[0]?.label, 'Sunday cash');
 });
 /* eslint-enable functional/no-expression-statements, functional/prefer-immutable-types */

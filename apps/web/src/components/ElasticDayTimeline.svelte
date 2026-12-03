@@ -19,10 +19,14 @@
     type ElasticBlockInput,
   } from '@little/shared/elastic';
 
+  import { formatYen } from '@little/shared/wallet';
+
   let {
     dayState,
     now,
     busy,
+    walletBalanceYen = 0,
+    onopenwallet,
     onstart,
     onstop,
     oncomplete,
@@ -34,6 +38,8 @@
     dayState: DayStatePayload | null;
     now: number;
     busy: boolean;
+    walletBalanceYen?: number;
+    onopenwallet?: () => void;
     onstart: (blockId: string) => void;
     onstop: (blockId: string) => void;
     oncomplete: (blockId: string) => void;
@@ -70,6 +76,7 @@
   let formStartClock = $state('17:00');
   let formDuration = $state(30);
   let formMinDuration = $state(15);
+  let formRewardYen = $state(0);
   let formTodayOnly = $state(false);
   let formError = $state('');
   let wakeClock = $state('07:00');
@@ -219,6 +226,7 @@
     formStartClock = formatMinutesClock(block.plannedStartMin);
     formDuration = block.plannedDurationMin;
     formMinDuration = block.minDurationMin;
+    formRewardYen = block.rewardYen;
     formTodayOnly = Boolean(block.activeDay);
     formError = '';
   }
@@ -234,6 +242,7 @@
     formStartClock = '17:00';
     formDuration = 30;
     formMinDuration = 15;
+    formRewardYen = 0;
     formTodayOnly = false;
     formError = '';
   }
@@ -274,7 +283,7 @@
       plannedDurationMin: Number(formDuration),
       minDurationMin: Number(safeMin),
       activeDay: formTodayOnly && dayState ? dayState.dayKey : null,
-      rewardYen: 0,
+      rewardYen: Math.max(0, Math.round(Number(formRewardYen) || 0)),
     };
     formError = '';
     void (editingBlockId ? onupdateblock(editingBlockId, payload) : oncreateblock(payload));
@@ -290,6 +299,11 @@
       <h1 id="day-heading">One day, one bar<span class="heading-dot">.</span></h1>
     </div>
     <div class="header-actions">
+      {#if onopenwallet}
+        <button type="button" class="wallet-pill" onclick={onopenwallet}>
+          🪙 {formatYen(walletBalanceYen)}
+        </button>
+      {/if}
       <button type="button" class="edit-toggle" onclick={openParentDrawer}>
         {parentOpen ? 'Done editing' : '⚙️ Edit day'}
       </button>
@@ -429,6 +443,9 @@
           <div class="focus-title-row">
             <h2>{activeSelection.title}</h2>
             <span class="focus-role">{roleIcons[activeSelection.role]} {roleLabels[activeSelection.role]}</span>
+            {#if activeSelection.rewardYen > 0}
+              <span class="reward-badge">🪙 +{formatYen(activeSelection.rewardYen)}</span>
+            {/if}
           </div>
           <p class="focus-meta">
             {formatMinutesClock(activeSelection.startMin)} – {formatMinutesClock(activeSelection.endMin)}
@@ -461,7 +478,7 @@
       <div class="focus-actions">
         {#if activeSelection.isRunning}
           <button type="button" class="btn-done" disabled={busy} onclick={() => oncomplete(activeSelection.id)}>
-            ✓ We finished!
+            {activeSelection.rewardYen > 0 ? `✓ Finish & earn ${formatYen(activeSelection.rewardYen)}` : '✓ We finished!'}
           </button>
           <button type="button" class="btn-soft" disabled={busy} onclick={() => onstop(activeSelection.id)}>
             Reset
@@ -476,7 +493,7 @@
             ▶ Start now
           </button>
           <button type="button" class="btn-done" disabled={busy} onclick={() => { closeWhatIf(); oncomplete(activeSelection.id); }}>
-            ✓ Mark done
+            {activeSelection.rewardYen > 0 ? `✓ Done (+${formatYen(activeSelection.rewardYen)})` : '✓ Mark done'}
           </button>
           {#if !liveRunningBlock}
             <button
@@ -614,14 +631,20 @@
             </label>
           </div>
 
-          {#if formRole === 'flexible' || formRole === 'absorbent'}
-            <div class="form-row">
+          <div class="form-row">
+            {#if formRole === 'flexible' || formRole === 'absorbent'}
               <label class="grow-field">
-                <span>Minimum duration (min — below this it becomes a ghost)</span>
+                <span>Minimum duration (min)</span>
                 <input type="number" min="0" max={formDuration} step="5" bind:value={formMinDuration} />
               </label>
-            </div>
-          {/if}
+            {/if}
+            {#if formRole !== 'anchor'}
+              <label class="grow-field">
+                <span>Allowance reward (¥, default 0)</span>
+                <input type="number" min="0" max="100000" step="10" bind:value={formRewardYen} />
+              </label>
+            {/if}
+          </div>
 
           <div class="swatch-row">
             {#each Object.values(palette) as swatch (swatch)}
@@ -660,7 +683,9 @@
             <div class="manage-row">
               <span class="manage-title">
                 {block.emoji} <b>{block.title}</b>
-                <small>{formatMinutesClock(block.plannedStartMin)} · {block.plannedDurationMin}m ({roleLabels[block.role]})</small>
+                <small>
+                  {formatMinutesClock(block.plannedStartMin)} · {block.plannedDurationMin}m ({roleLabels[block.role]}){block.rewardYen > 0 ? ` · +${formatYen(block.rewardYen)}` : ''}
+                </small>
               </span>
               <div class="manage-btns">
                 <button type="button" class="btn-soft" onclick={() => loadBlockIntoForm(block)}>Edit</button>
@@ -681,6 +706,9 @@
   h1 { margin: 0; font-size: 32px; font-weight: 800; letter-spacing: -.9px; line-height: 1.1; }
   .heading-dot { color: var(--rose-ink); }
   .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .wallet-pill { border: 1.5px solid #e6c25b; background: #fff9e3; color: var(--ink); border-radius: 999px; padding: 8px 15px; font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .wallet-pill:hover { background: var(--pastel-lemon); }
+  .reward-badge { font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 999px; background: #fff9e3; border: 1px solid #e6c25b; color: #7c5800; }
   .edit-toggle { border: 1.5px solid var(--border-strong); background: var(--surface); border-radius: 999px; padding: 8px 16px; font-size: 13px; font-weight: 800; }
   .edit-toggle:hover { background: var(--surface-soft); }
 

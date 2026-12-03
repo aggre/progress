@@ -21,6 +21,12 @@
     type DaySettings,
     type DayStatePayload,
   } from '@little/shared/elastic';
+  import {
+    formatYen,
+    type WalletGoalInput,
+    type WalletPayoutInput,
+    type WalletStatePayload,
+  } from '@little/shared/wallet';
 
   import type { Identity, ScheduleRecord } from '@little/shared/api';
   import { api, BASE_PATH } from '../lib/api';
@@ -30,8 +36,9 @@
   import QuickTimerPanel from './QuickTimerPanel.svelte';
   import PetalMascot from './PetalMascot.svelte';
   import ElasticDayTimeline from './ElasticDayTimeline.svelte';
+  import AllowanceWallet from './AllowanceWallet.svelte';
   type EventRow = Readonly<ScheduleRecord & { timing: ReturnType<typeof cycle> }>;
-  type FeaturePage = 'home' | 'day' | 'timer' | 'progress' | 'roulette';
+  type FeaturePage = 'home' | 'day' | 'wallet' | 'timer' | 'progress' | 'roulette';
   let { identity, onlogout, onfamily }: { identity: Identity; onlogout: () => void; onfamily: () => void } = $props();
 
   let activePage = $state<FeaturePage>('home');
@@ -84,9 +91,11 @@
   let goalError = $state('');
   let claimingEvents: Readonly<Record<string, boolean>> = {};
 
-  // Elastic day timeline state
+  // Elastic day timeline & allowance wallet state
   let dayState = $state<DayStatePayload | null>(null);
   let dayBusy = $state(false);
+  let walletState = $state<WalletStatePayload | null>(null);
+  let walletBusy = $state(false);
 
   const emojis: Readonly<Record<number, string>> = Object.fromEntries(['✨','🎯','🌿','☀️','🌙','🎉','🎂','✈️','📚','💻','🏃','☕','❤️','☘️','⏱️','🏖️'].entries());
   const timeZones: Readonly<Record<number, string>> = Object.fromEntries([...new Set(['Asia/Tokyo', Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', ...Intl.supportedValuesOf('timeZone')])].entries());
@@ -133,19 +142,21 @@
 
   function dateLabel(value: number, timeZone: string) { return new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZone}).format(value); }
   function notify(message: string) { toast=message; clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast='',4000); }
-  // eslint-disable-next-line functional/functional-parameters, functional/prefer-immutable-types -- Load schedules, mascot state, and elastic day schedule for the current browser session.
+  // eslint-disable-next-line functional/functional-parameters, functional/prefer-immutable-types -- Load schedules, mascot, elastic day, and wallet state for the current browser session.
   async function load() {
     error='';
-    // eslint-disable-next-line functional/no-try-statements -- Handle schedule, mascot, and day API failures and always clear loading state.
+    // eslint-disable-next-line functional/no-try-statements -- Handle API failures cleanly and always clear loading state.
     try {
-      const [scheduleRes, mascotRes, dayRes] = await Promise.all([
+      const [scheduleRes, mascotRes, dayRes, walletRes] = await Promise.all([
         api<Readonly<{ events: Readonly<ArrayLike<ScheduleRecord>> }>>('/api/schedules'),
         api<MascotStatePayload>(`/api/mascot?tz=${encodeURIComponent(browserZone)}`).catch(always(null)),
         api<DayStatePayload>(`/api/day?tz=${encodeURIComponent(browserZone)}`).catch(always(null)),
+        api<WalletStatePayload>('/api/wallet').catch(always(null)),
       ]);
       events = Array.from(scheduleRes.events);
       void (mascotRes && (mascot = mascotRes));
       void (dayRes && (dayState = dayRes));
+      void (walletRes && (walletState = walletRes));
     } catch(e) { error=e instanceof Error ? e.message : 'Unable to load events.'; }
     finally { loading=false; }
   }
@@ -298,23 +309,55 @@
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to reset activity.'; }
     finally { dayBusy = false; }
   }
-  // eslint-disable-next-line functional/prefer-immutable-types -- Complete a day block through the API.
+  // eslint-disable-next-line functional/prefer-immutable-types -- Complete a day block through the API and sync allowance wallet rewards.
   async function completeDayBlock(blockId: string) {
     // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
     if (dayBusy) return;
     dayBusy = true; error = '';
     // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
     try {
-      const res = await api<Readonly<{ creditedYen: number; bonusYen: number; state: DayStatePayload }>>(
+      const res = await api<Readonly<{ creditedYen: number; bonusYen: number; state: DayStatePayload; wallet?: WalletStatePayload }>>(
         `/api/day/blocks/${blockId}/complete`,
         'POST',
         { tz: browserZone },
       );
       dayState = res.state;
+      void (res.wallet && (walletState = res.wallet));
       now = Date.now();
-      notify('Nice job! Activity finished.');
+      const rewardNote = res.creditedYen > 0 && res.bonusYen > 0
+        ? `Earned +${formatYen(res.creditedYen)} & +${formatYen(res.bonusYen)} day bonus! 🎉`
+        : res.bonusYen > 0
+          ? `Whole day done! +${formatYen(res.bonusYen)} bonus! 🎉`
+          : res.creditedYen > 0
+            ? `Nice job! Earned +${formatYen(res.creditedYen)}! 🪙`
+            : 'Nice job! Activity finished.';
+      notify(rewardNote);
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to finish activity.'; }
     finally { dayBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Save savings goal or day-complete bonus through the wallet API.
+  async function saveWalletGoal(input: WalletGoalInput) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving wallet state.
+    if (walletBusy) return;
+    walletBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      walletState = await api<WalletStatePayload>('/api/wallet/goal', 'PUT', input);
+      notify('Allowance settings saved!');
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to save goal.'; }
+    finally { walletBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Record an append-only parent cash payout through the wallet API.
+  async function recordWalletPayout(input: WalletPayoutInput) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving wallet state.
+    if (walletBusy) return;
+    walletBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
+    try {
+      walletState = await api<WalletStatePayload>(`/api/wallet/payout?tz=${encodeURIComponent(browserZone)}`, 'POST', input);
+      notify(`Paid out ${formatYen(input.amountYen)}!`);
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to record payout.'; }
+    finally { walletBusy = false; }
   }
   // eslint-disable-next-line functional/prefer-immutable-types -- Save wake-up and bedtime anchors through the API.
   async function saveDaySettings(nextSettings: DaySettings) {
@@ -602,29 +645,48 @@
           {/if}
         </section>
 
-        <button type="button" class="day-hero-card" class:is-over={runningDayOverrun > 0} onclick={() => { activePage = 'day'; }}>
-          <div class="day-hero-left">
-            <span class="day-hero-icon" aria-hidden="true">🌈</span>
-            <div class="day-hero-copy">
-              <h2>Today’s Elastic Day</h2>
-              <p>
-                {#if runningDayBlock}
-                  Now: <strong>{runningDayBlock.emoji} {runningDayBlock.title}</strong>
-                  {#if runningDayOverrun > 0}
-                    <span class="hero-overrun">+{runningDayOverrun} min</span>
+        <div class="hero-pair">
+          <button type="button" class="day-hero-card" class:is-over={runningDayOverrun > 0} onclick={() => { activePage = 'day'; }}>
+            <div class="day-hero-left">
+              <span class="day-hero-icon" aria-hidden="true">🌈</span>
+              <div class="day-hero-copy">
+                <h2>Today’s Elastic Day</h2>
+                <p>
+                  {#if runningDayBlock}
+                    Now: <strong>{runningDayBlock.emoji} {runningDayBlock.title}</strong>
+                    {#if runningDayOverrun > 0}
+                      <span class="hero-overrun">+{runningDayOverrun} min</span>
+                    {/if}
+                  {:else if dayState}
+                    {formatMinutesClock(dayState.settings.wakeTimeMin)} – {formatMinutesClock(dayState.settings.bedtimeMin)} · {dayState.blocks.length} blocks
+                  {:else}
+                    See how every minute fits before bedtime
                   {/if}
-                {:else if dayState}
-                  {formatMinutesClock(dayState.settings.wakeTimeMin)} – {formatMinutesClock(dayState.settings.bedtimeMin)} · {dayState.blocks.length} activities
-                {:else}
-                  See how every minute fits before bedtime
-                {/if}
-              </p>
+                </p>
+              </div>
             </div>
-          </div>
-          <span class="tile-pill" class:is-live={Boolean(runningDayBlock)}>
-            {runningDayBlock ? 'Live →' : 'Open bar →'}
-          </span>
-        </button>
+            <span class="tile-pill" class:is-live={Boolean(runningDayBlock)}>
+              {runningDayBlock ? 'Live →' : 'Open →'}
+            </span>
+          </button>
+
+          <button type="button" class="wallet-hero-card" onclick={() => { activePage = 'wallet'; }}>
+            <div class="day-hero-left">
+              <span class="day-hero-icon" aria-hidden="true">🪙</span>
+              <div class="day-hero-copy">
+                <h2>Allowance Jar</h2>
+                <p>
+                  {#if walletState?.settings.goalName && walletState.settings.goalTargetYen > 0}
+                    {walletState.settings.goalEmoji} {walletState.settings.goalName} ({formatYen(walletState.settings.goalTargetYen)})
+                  {:else}
+                    Earn yen by finishing your day
+                  {/if}
+                </p>
+              </div>
+            </div>
+            <span class="wallet-balance-pill">{formatYen(walletState?.balanceYen ?? 0)}</span>
+          </button>
+        </div>
 
         <div class="tile-grid" role="navigation" aria-label="Choose a feature">
           <button type="button" class="feature-tile tile-timer" onclick={() => { activePage = 'timer'; }}>
@@ -705,10 +767,13 @@
       </section>
       <!-- eslint-enable functional/functional-parameters -->
     {:else if activePage === 'day'}
+      <!-- eslint-disable functional/functional-parameters -- Page switcher callback opens the Allowance Jar view. -->
       <ElasticDayTimeline
         {dayState}
         {now}
         busy={dayBusy}
+        walletBalanceYen={walletState?.balanceYen ?? 0}
+        onopenwallet={() => { activePage = 'wallet'; }}
         onstart={(id: string) => { void startDayBlock(id); }}
         onstop={(id: string) => { void stopDayBlock(id); }}
         oncomplete={(id: string) => { void completeDayBlock(id); }}
@@ -717,6 +782,17 @@
         onupdateblock={(id: string, input: DayBlockInput) => { void updateDayBlock(id, input); }}
         ondeleteblock={(id: string) => { void deleteDayBlock(id); }}
       />
+      <!-- eslint-enable functional/functional-parameters -->
+    {:else if activePage === 'wallet'}
+      <!-- eslint-disable functional/functional-parameters -- Page switcher callback opens Today's Elastic Day view. -->
+      <AllowanceWallet
+        wallet={walletState}
+        busy={walletBusy}
+        onsavegoal={(input: WalletGoalInput) => { void saveWalletGoal(input); }}
+        onpayout={(input: WalletPayoutInput) => { void recordWalletPayout(input); }}
+        onopenday={() => { activePage = 'day'; }}
+      />
+      <!-- eslint-enable functional/functional-parameters -->
     {:else if activePage === 'timer'}
       <QuickTimerPanel
         events={rows}
@@ -880,15 +956,19 @@
   .goal-add-submit:hover:not(:disabled){background:var(--primary-hover)}
   .goal-error{margin:0;font-size:11px;color:var(--danger)}
 
-  .day-hero-card{width:100%;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:18px 22px;border-radius:26px;border:2px solid var(--pastel-apricot);background:linear-gradient(120deg,var(--surface) 0%,var(--surface-soft) 55%,#fff4e6 100%);box-shadow:0 8px 24px var(--shadow-soft);text-align:left;transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
-  .day-hero-card:hover{transform:translateY(-3px);border-color:var(--rose-ink);box-shadow:0 14px 30px var(--shadow)}
+  .hero-pair{display:grid;grid-template-columns:1.35fr 1fr;gap:14px;width:100%}
+  .day-hero-card,.wallet-hero-card{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 20px;border-radius:26px;border:2px solid var(--pastel-apricot);background:linear-gradient(120deg,var(--surface) 0%,var(--surface-soft) 55%,#fff4e6 100%);box-shadow:0 8px 24px var(--shadow-soft);text-align:left;transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
+  .wallet-hero-card{border-color:var(--pastel-butter);background:linear-gradient(120deg,#fffdf4 0%,var(--surface) 55%,#f2f9e9 100%)}
+  .day-hero-card:hover,.wallet-hero-card:hover{transform:translateY(-3px);border-color:var(--rose-ink);box-shadow:0 14px 30px var(--shadow)}
   .day-hero-card.is-over{border-color:#d95757;background:#fff0ed}
-  .day-hero-left{display:flex;align-items:center;gap:14px;min-width:0}
-  .day-hero-icon{width:54px;height:54px;border-radius:18px;background:var(--surface);border:1.5px solid var(--border);display:grid;place-items:center;font-size:28px;flex-shrink:0}
+  .day-hero-left{display:flex;align-items:center;gap:12px;min-width:0}
+  .day-hero-icon{width:50px;height:50px;border-radius:16px;background:var(--surface);border:1.5px solid var(--border);display:grid;place-items:center;font-size:26px;flex-shrink:0}
   .day-hero-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
-  .day-hero-copy h2{margin:0;font-size:21px;font-weight:800;letter-spacing:-.4px}
-  .day-hero-copy p{margin:0;font-size:13px;font-weight:700;color:var(--text-secondary);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .day-hero-copy h2{margin:0;font-size:19px;font-weight:800;letter-spacing:-.4px}
+  .day-hero-copy p{margin:0;font-size:12px;font-weight:700;color:var(--text-secondary);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .hero-overrun{padding:2px 8px;border-radius:999px;background:#d95757;color:#fff;font-size:12px;font-weight:800}
+  .wallet-balance-pill{font-size:18px;font-weight:800;font-variant-numeric:tabular-nums;padding:6px 14px;border-radius:999px;background:#fff9e3;border:1.5px solid #e6c25b;color:var(--ink);flex-shrink:0}
+  @media(max-width:780px){.hero-pair{grid-template-columns:1fr}}
 
   .tile-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;width:100%}
   .feature-tile{text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:14px;padding:24px 20px 20px;border-radius:28px;border:2px solid var(--border);background:var(--surface);box-shadow:0 8px 24px var(--shadow-soft);transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}

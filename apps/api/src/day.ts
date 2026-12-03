@@ -18,6 +18,7 @@ import {
 } from '@little/shared/elastic';
 import { localDayKey, safeTimeZone } from '@little/shared/mascot';
 import { jsonObject, requireAuth, throttle } from './security';
+import { creditBlockCompletion, loadWalletState } from './wallet';
 import type { AppEnv } from './types';
 
 type WriteResult = Readonly<{ meta: Readonly<{ changes: number }> }>;
@@ -110,12 +111,12 @@ async function ensureDaySettings(db: D1Database, user: Readonly<User>, requested
       db.prepare(`
         INSERT INTO day_blocks (
           id, family_id, created_by, title, emoji, color, role, kind,
-          planned_start_min, planned_duration_min, min_duration_min, sort_order, active_day, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+          planned_start_min, planned_duration_min, min_duration_min, reward_yen, sort_order, active_day, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
       `).bind(
         crypto.randomUUID(), user.familyId, user.id, block.title, block.emoji, block.color,
         block.role, block.kind, block.plannedStartMin, block.plannedDurationMin, block.minDurationMin,
-        index, stamp, stamp,
+        block.rewardYen, index, stamp, stamp,
       ));
     // eslint-disable-next-line functional/no-expression-statements -- Execute atomic D1 batch to create default family settings and starter blocks.
     await db.batch([
@@ -213,13 +214,13 @@ day.post('/blocks', async c => {
   const result: WriteResult = await c.env.DB.prepare(`
     INSERT INTO day_blocks (
       id, family_id, created_by, title, emoji, color, role, kind,
-      planned_start_min, planned_duration_min, min_duration_min, sort_order, active_day, created_at, updated_at
+      planned_start_min, planned_duration_min, min_duration_min, reward_yen, sort_order, active_day, created_at, updated_at
     )
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM day_blocks WHERE family_id = ?), 0), ?, ?, ?
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM day_blocks WHERE family_id = ?), 0), ?, ?, ?
     WHERE (SELECT COUNT(*) FROM day_blocks WHERE family_id = ? AND (active_day IS NULL OR active_day = COALESCE(?, ''))) < ?
   `).bind(
     id, user.familyId, user.id, input.title, input.emoji, input.color, input.role, input.kind,
-    input.plannedStartMin, input.plannedDurationMin, input.minDurationMin,
+    input.plannedStartMin, input.plannedDurationMin, input.minDurationMin, input.rewardYen,
     user.familyId, input.activeDay, stamp, stamp,
     user.familyId, input.activeDay, MAX_DAY_BLOCKS,
   ).run();
@@ -250,11 +251,11 @@ day.put('/blocks/:id', async c => {
   const result: WriteResult = await c.env.DB.prepare(`
     UPDATE day_blocks
     SET title = ?, emoji = ?, color = ?, role = ?, kind = ?,
-        planned_start_min = ?, planned_duration_min = ?, min_duration_min = ?, active_day = ?, updated_at = ?
+        planned_start_min = ?, planned_duration_min = ?, min_duration_min = ?, reward_yen = ?, active_day = ?, updated_at = ?
     WHERE id = ? AND family_id = ?
   `).bind(
     input.title, input.emoji, input.color, input.role, input.kind,
-    input.plannedStartMin, input.plannedDurationMin, input.minDurationMin, input.activeDay, stamp,
+    input.plannedStartMin, input.plannedDurationMin, input.minDurationMin, input.rewardYen, input.activeDay, stamp,
     id, user.familyId,
   ).run();
 
@@ -331,7 +332,7 @@ day.post('/blocks/:id/stop', async c => {
   return c.json(await loadDayState(c.env.DB, user, zone));
 });
 
-// eslint-disable-next-line functional/no-expression-statements, functional/prefer-immutable-types -- Mark a block complete for today and record its actual elapsed duration.
+// eslint-disable-next-line functional/no-expression-statements, functional/prefer-immutable-types -- Mark a block complete for today and credit positive allowance rewards idempotently.
 day.post('/blocks/:id/complete', async c => {
   const user: Readonly<User> = c.get('identity').user;
   const allowed = await throttle(c, 'day-write', 90, 60, user.id);
@@ -369,9 +370,24 @@ day.post('/blocks/:id/complete', async c => {
     DO UPDATE SET status = 'done', completed_at = excluded.completed_at, actual_duration_min = excluded.actual_duration_min
   `).bind(user.familyId, dayKey, blockId, existingRun?.started_at ?? stamp, stamp, actualDurationMin).run();
 
+  const nextState = await loadDayState(c.env.DB, user, zone);
+  const completedIds: Readonly<ArrayLike<string>> = Array.from(nextState.runs)
+    .filter(run => run.status === 'done')
+    .map(run => run.blockId);
+  const { creditedYen, bonusYen } = await creditBlockCompletion(
+    c.env.DB,
+    user,
+    dayKey,
+    { id: block.id, title: block.title, emoji: block.emoji, rewardYen: block.reward_yen ?? 0 },
+    nextState.blocks,
+    completedIds,
+  );
+  const walletState = await loadWalletState(c.env.DB, user.familyId);
+
   return c.json({
-    creditedYen: 0,
-    bonusYen: 0,
-    state: await loadDayState(c.env.DB, user, zone),
+    creditedYen,
+    bonusYen,
+    state: nextState,
+    wallet: walletState,
   });
 });

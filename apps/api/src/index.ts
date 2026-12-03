@@ -9,6 +9,7 @@ import { push } from './push';
 import { runPushReminders } from './push-scheduler';
 import { roulettes } from './roulettes';
 import { jsonObject,memberUsername,requireAuth,throttle } from './security';
+import { wallet } from './wallet';
 import type { AppEnv,ApiBindings } from './types';
 // eslint-disable-next-line functional/no-throw-statements -- Propagate unexpected D1 failures to Hono’s request error boundary without changing the original rejection.
 function rethrow(error:unknown):never { throw error; }
@@ -81,6 +82,8 @@ app.route('/api/roulettes',roulettes);
 app.route('/api/mascot',mascot);
 // eslint-disable-next-line functional/no-expression-statements -- Mount the family elastic day timeline router.
 app.route('/api/day',day);
+// eslint-disable-next-line functional/no-expression-statements -- Mount the append-only family allowance wallet router.
+app.route('/api/wallet',wallet);
 // Retain the old route while existing browser bundles refresh.
 // eslint-disable-next-line functional/no-expression-statements -- Mount the legacy schedule HTTP alias on the Hono router.
 app.route('/api/events',events);

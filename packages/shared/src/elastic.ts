@@ -1,5 +1,6 @@
 import { Temporal } from '@js-temporal/polyfill';
 import { clamp } from 'ramda';
+import { defaultSpeciesForSeed, isCreatureSpecies, type CreatureSpeciesId } from './creatures';
 import { safeTimeZone } from './mascot';
 
 export type BlockRole = 'anchor' | 'protected' | 'flexible' | 'absorbent';
@@ -26,6 +27,7 @@ export interface DayBlock {
   readonly sortOrder: number;
   readonly activeDay: string | null;
   readonly rewardYen: number;
+  readonly creatureSpecies: CreatureSpeciesId;
 }
 
 export interface DayBlockRun {
@@ -56,6 +58,7 @@ export interface ElasticBlockInput {
   readonly minDurationMin: number;
   readonly status?: RunStatus;
   readonly rewardYen?: number;
+  readonly creatureSpecies?: CreatureSpeciesId;
 }
 
 export interface RecomputeDayInput {
@@ -85,6 +88,7 @@ export interface ComputedBlock {
   readonly isRunning: boolean;
   readonly isDone: boolean;
   readonly rewardYen: number;
+  readonly creatureSpecies: CreatureSpeciesId;
 }
 
 export interface BorrowedTimeReadout {
@@ -120,6 +124,7 @@ export interface DayBlockInput {
   readonly minDurationMin: number;
   readonly activeDay: string | null;
   readonly rewardYen: number;
+  readonly creatureSpecies: CreatureSpeciesId;
 }
 
 export type VideoCallPhase = 'idle' | 'running' | 'warning-5m' | 'time-to-finish';
@@ -152,6 +157,7 @@ export const STARTER_DAY_BLOCKS: Readonly<ArrayLike<DayBlockInput>> = [
     minDurationMin: 15,
     activeDay: null,
     rewardYen: 0,
+    creatureSpecies: 'seal',
   },
   {
     title: 'Homework',
@@ -163,7 +169,8 @@ export const STARTER_DAY_BLOCKS: Readonly<ArrayLike<DayBlockInput>> = [
     plannedDurationMin: 30,
     minDurationMin: 15,
     activeDay: null,
-    rewardYen: 30,
+    rewardYen: 0,
+    creatureSpecies: 'capybara',
   },
   {
     title: 'Crafts',
@@ -175,7 +182,8 @@ export const STARTER_DAY_BLOCKS: Readonly<ArrayLike<DayBlockInput>> = [
     plannedDurationMin: 30,
     minDurationMin: 15,
     activeDay: null,
-    rewardYen: 20,
+    rewardYen: 0,
+    creatureSpecies: 'mochi',
   },
   {
     title: 'Dinner',
@@ -188,6 +196,7 @@ export const STARTER_DAY_BLOCKS: Readonly<ArrayLike<DayBlockInput>> = [
     minDurationMin: 30,
     activeDay: null,
     rewardYen: 0,
+    creatureSpecies: 'seal',
   },
   {
     title: 'Dance practice',
@@ -199,7 +208,8 @@ export const STARTER_DAY_BLOCKS: Readonly<ArrayLike<DayBlockInput>> = [
     plannedDurationMin: 30,
     minDurationMin: 30,
     activeDay: null,
-    rewardYen: 30,
+    rewardYen: 0,
+    creatureSpecies: 'squirrel',
   },
   {
     title: 'Free play',
@@ -212,6 +222,7 @@ export const STARTER_DAY_BLOCKS: Readonly<ArrayLike<DayBlockInput>> = [
     minDurationMin: 0,
     activeDay: null,
     rewardYen: 0,
+    creatureSpecies: 'bunny',
   },
   {
     title: 'Bedtime',
@@ -224,6 +235,7 @@ export const STARTER_DAY_BLOCKS: Readonly<ArrayLike<DayBlockInput>> = [
     minDurationMin: 0,
     activeDay: null,
     rewardYen: 0,
+    creatureSpecies: 'seal',
   },
 ];
 
@@ -420,6 +432,7 @@ export function recomputeElasticDay(input: RecomputeDayInput): ElasticDayLayout 
       isRunning,
       isDone,
       rewardYen: block.rewardYen ?? 0,
+      creatureSpecies: block.creatureSpecies ?? defaultSpeciesForSeed(block.id || block.title),
     };
   });
 
@@ -550,7 +563,7 @@ export function validateDayBlockInput(raw: unknown): DayBlockInput | Readonly<{ 
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Readonly<Record<string, unknown>> : null;
   const allowed: Readonly<ArrayLike<string>> = [
     'title', 'emoji', 'color', 'role', 'kind',
-    'plannedStartMin', 'plannedDurationMin', 'minDurationMin', 'activeDay', 'rewardYen',
+    'plannedStartMin', 'plannedDurationMin', 'minDurationMin', 'activeDay', 'rewardYen', 'creatureSpecies',
   ];
   const role = obj?.role;
   const kind = obj?.kind === undefined ? 'activity' : obj.kind;
@@ -561,6 +574,11 @@ export function validateDayBlockInput(raw: unknown): DayBlockInput | Readonly<{ 
     : obj.minDurationMin;
   const activeDay = obj?.activeDay === undefined || obj.activeDay === '' ? null : obj.activeDay;
   const rewardYen = obj?.rewardYen === undefined ? 0 : obj.rewardYen;
+  const rawSpecies = obj?.creatureSpecies;
+  const resolvedTitle = typeof obj?.title === 'string' ? obj.title.trim() : '';
+  const creatureSpecies = rawSpecies === undefined || rawSpecies === ''
+    ? defaultSpeciesForSeed(resolvedTitle || 'activity')
+    : rawSpecies;
 
   return !obj || Object.keys(obj).some(key => !Array.from(allowed).includes(key))
     ? { error: 'Unexpected fields in day block.' }
@@ -574,6 +592,8 @@ export function validateDayBlockInput(raw: unknown): DayBlockInput | Readonly<{ 
       ? { error: 'Choose anchor, protected, flexible, or absorbent.' }
     : !isBlockKind(kind)
       ? { error: 'Choose activity or video_call.' }
+    : !isCreatureSpecies(creatureSpecies)
+      ? { error: 'Choose a valid creature companion.' }
     : typeof start !== 'number' || !Number.isInteger(start) || start < 0 || start > 1439
       ? { error: 'Choose a valid start time.' }
     : typeof dur !== 'number' || !Number.isInteger(dur) || dur < 0 || dur > 720
@@ -597,6 +617,7 @@ export function validateDayBlockInput(raw: unknown): DayBlockInput | Readonly<{ 
       minDurationMin: role === 'anchor' || role === 'protected' ? dur : minDur,
       activeDay,
       rewardYen,
+      creatureSpecies,
     };
 }
 
@@ -633,6 +654,7 @@ export function buildVideoCallBlockInput(
     minDurationMin: 0,
     activeDay: dayKey,
     rewardYen: 0,
+    creatureSpecies: 'chick',
   };
 }
 

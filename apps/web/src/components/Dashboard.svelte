@@ -27,6 +27,13 @@
     type WalletPayoutInput,
     type WalletStatePayload,
   } from '@little/shared/wallet';
+  import {
+    CREATURE_CATALOG,
+    creatureStageInfo,
+    findMergeablePairs,
+    type InventoryCreature,
+    type InventoryStatePayload,
+  } from '@little/shared/creatures';
 
   import type { Identity, ScheduleRecord } from '@little/shared/api';
   import { api, BASE_PATH } from '../lib/api';
@@ -37,6 +44,7 @@
   import PetalMascot from './PetalMascot.svelte';
   import ElasticDayTimeline from './ElasticDayTimeline.svelte';
   import AllowanceWallet from './AllowanceWallet.svelte';
+  import CreatureInventory from './CreatureInventory.svelte';
   type EventRow = Readonly<ScheduleRecord & { timing: ReturnType<typeof cycle> }>;
   type FeaturePage = 'home' | 'day' | 'wallet' | 'timer' | 'progress' | 'roulette';
   let { identity, onlogout, onfamily }: { identity: Identity; onlogout: () => void; onfamily: () => void } = $props();
@@ -91,11 +99,14 @@
   let goalError = $state('');
   let claimingEvents: Readonly<Record<string, boolean>> = {};
 
-  // Elastic day timeline & allowance wallet state
+  // Elastic day timeline, creature inventory & allowance wallet state
   let dayState = $state<DayStatePayload | null>(null);
   let dayBusy = $state(false);
   let walletState = $state<WalletStatePayload | null>(null);
   let walletBusy = $state(false);
+  let inventoryState = $state<InventoryStatePayload | null>(null);
+  let inventoryBusy = $state(false);
+  let recentMergeId = $state<string | null>(null);
 
   const emojis: Readonly<Record<number, string>> = Object.fromEntries(['✨','🎯','🌿','☀️','🌙','🎉','🎂','✈️','📚','💻','🏃','☕','❤️','☘️','⏱️','🏖️'].entries());
   const timeZones: Readonly<Record<number, string>> = Object.fromEntries([...new Set(['Asia/Tokyo', Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', ...Intl.supportedValuesOf('timeZone')])].entries());
@@ -124,6 +135,8 @@
       ? computeRunningOverrunMin(runningDayBlock.plannedDurationMin, runningDayRun.startedAt, now)
       : 0,
   );
+  const inventoryCount = $derived(inventoryState ? Array.from(inventoryState.items).length : 0);
+  const inventoryMergeCount = $derived(inventoryState ? Array.from(findMergeablePairs(inventoryState.items)).length : 0);
   const mascotProfile = $derived<MascotProfile>(mascot?.profile ?? {
     xp: 0,
     streak: 0,
@@ -142,21 +155,23 @@
 
   function dateLabel(value: number, timeZone: string) { return new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZone}).format(value); }
   function notify(message: string) { toast=message; clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast='',4000); }
-  // eslint-disable-next-line functional/functional-parameters, functional/prefer-immutable-types -- Load schedules, mascot, elastic day, and wallet state for the current browser session.
+  // eslint-disable-next-line functional/functional-parameters, functional/prefer-immutable-types -- Load schedules, mascot, elastic day, inventory, and wallet state for the current browser session.
   async function load() {
     error='';
     // eslint-disable-next-line functional/no-try-statements -- Handle API failures cleanly and always clear loading state.
     try {
-      const [scheduleRes, mascotRes, dayRes, walletRes] = await Promise.all([
+      const [scheduleRes, mascotRes, dayRes, walletRes, inventoryRes] = await Promise.all([
         api<Readonly<{ events: Readonly<ArrayLike<ScheduleRecord>> }>>('/api/schedules'),
         api<MascotStatePayload>(`/api/mascot?tz=${encodeURIComponent(browserZone)}`).catch(always(null)),
         api<DayStatePayload>(`/api/day?tz=${encodeURIComponent(browserZone)}`).catch(always(null)),
         api<WalletStatePayload>('/api/wallet').catch(always(null)),
+        api<InventoryStatePayload>('/api/inventory').catch(always(null)),
       ]);
       events = Array.from(scheduleRes.events);
       void (mascotRes && (mascot = mascotRes));
       void (dayRes && (dayState = dayRes));
       void (walletRes && (walletState = walletRes));
+      void (inventoryRes && (inventoryState = inventoryRes));
     } catch(e) { error=e instanceof Error ? e.message : 'Unable to load events.'; }
     finally { loading=false; }
   }
@@ -309,31 +324,94 @@
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to reset activity.'; }
     finally { dayBusy = false; }
   }
-  // eslint-disable-next-line functional/prefer-immutable-types -- Complete a day block through the API and sync allowance wallet rewards.
+  // eslint-disable-next-line functional/prefer-immutable-types -- Complete a day block through the API and rescue its creature into inventory.
   async function completeDayBlock(blockId: string) {
     // eslint-disable-next-line functional/no-conditional-statements -- Ignore duplicate clicks while saving day state.
     if (dayBusy) return;
     dayBusy = true; error = '';
     // eslint-disable-next-line functional/no-try-statements -- Restore busy state on API failure.
     try {
-      const res = await api<Readonly<{ creditedYen: number; bonusYen: number; state: DayStatePayload; wallet?: WalletStatePayload }>>(
+      const res = await api<Readonly<{
+        eaten?: boolean;
+        rescued?: InventoryCreature | null;
+        bonusCreature?: InventoryCreature | null;
+        inventoryFull?: boolean;
+        state: DayStatePayload;
+        inventory?: InventoryStatePayload;
+        wallet?: WalletStatePayload;
+      }>>(
         `/api/day/blocks/${blockId}/complete`,
         'POST',
         { tz: browserZone },
       );
       dayState = res.state;
+      void (res.inventory && (inventoryState = res.inventory));
       void (res.wallet && (walletState = res.wallet));
       now = Date.now();
-      const rewardNote = res.creditedYen > 0 && res.bonusYen > 0
-        ? `Earned +${formatYen(res.creditedYen)} & +${formatYen(res.bonusYen)} day bonus! 🎉`
-        : res.bonusYen > 0
-          ? `Whole day done! +${formatYen(res.bonusYen)} bonus! 🎉`
-          : res.creditedYen > 0
-            ? `Nice job! Earned +${formatYen(res.creditedYen)}! 🪙`
-            : 'Nice job! Activity finished.';
-      notify(rewardNote);
+      const rescuedInfo = res.rescued ? creatureStageInfo(res.rescued.species, res.rescued.level) : null;
+      const rescuedSpec = res.rescued ? CREATURE_CATALOG[res.rescued.species] : null;
+      const bonusInfo = res.bonusCreature ? creatureStageInfo(res.bonusCreature.species, res.bonusCreature.level) : null;
+      const bonusSpec = res.bonusCreature ? CREATURE_CATALOG[res.bonusCreature.species] : null;
+      const note = res.eaten
+        ? '👻 That creature was eaten today — finish early next time to rescue them!'
+        : rescuedInfo && rescuedSpec && bonusInfo && bonusSpec
+          ? `${rescuedSpec.emoji} Rescued ${rescuedInfo.name} + 🌟 Full-day bonus ${bonusSpec.emoji} ${bonusInfo.name} (Lv.2)!`
+          : bonusInfo && bonusSpec
+            ? `🌟 Whole day rescued! Bonus ${bonusSpec.emoji} ${bonusInfo.name} (Lv.2) joined your box!`
+            : rescuedInfo && rescuedSpec
+              ? `${rescuedSpec.emoji} Rescued ${rescuedInfo.name}! Check your creature box below to merge or sell.`
+              : res.inventoryFull
+                ? '🐾 Creature box is full! Merge or sell a friend to make room.'
+                : 'Nice job! Activity finished.';
+      notify(note);
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to finish activity.'; }
     finally { dayBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Merge two matching inventory creatures into a higher evolution stage.
+  async function mergeCreatures(firstId: string, secondId: string) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Avoid duplicate writes while another inventory operation is running.
+    if (inventoryBusy) return;
+    inventoryBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Surface merge errors without losing current inventory state.
+    try {
+      const res = await api<Readonly<{ merged: InventoryCreature; inventory: InventoryStatePayload }>>(
+        '/api/inventory/merge',
+        'POST',
+        { firstId, secondId },
+      );
+      inventoryState = res.inventory;
+      recentMergeId = res.merged.id;
+      const spec = CREATURE_CATALOG[res.merged.species];
+      const stage = creatureStageInfo(res.merged.species, res.merged.level);
+      notify(`✨ Evolved into ${spec.emoji} ${stage.name} (Lv.${res.merged.level} · ${formatYen(stage.sellYen)})!`);
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to merge creatures.'; }
+    finally { inventoryBusy = false; }
+  }
+  // eslint-disable-next-line functional/prefer-immutable-types -- Sell an inventory creature and credit its allowance yen into the family wallet.
+  async function sellCreature(creatureId: string) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Avoid duplicate sell requests while another inventory operation is running.
+    if (inventoryBusy) return;
+    inventoryBusy = true; error = '';
+    // eslint-disable-next-line functional/no-try-statements -- Surface sell errors cleanly.
+    try {
+      const res = await api<Readonly<{
+        soldYen: number;
+        creature: InventoryCreature;
+        inventory: InventoryStatePayload;
+        wallet: WalletStatePayload;
+      }>>(
+        `/api/inventory/${creatureId}/sell`,
+        'POST',
+        { tz: browserZone },
+      );
+      inventoryState = res.inventory;
+      walletState = res.wallet;
+      recentMergeId = null;
+      const spec = CREATURE_CATALOG[res.creature.species];
+      const stage = creatureStageInfo(res.creature.species, res.creature.level);
+      notify(`🪙 Sold ${spec.emoji} ${stage.name} for +${formatYen(res.soldYen)}!`);
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to sell creature.'; }
+    finally { inventoryBusy = false; }
   }
   // eslint-disable-next-line functional/prefer-immutable-types -- Save savings goal or day-complete bonus through the wallet API.
   async function saveWalletGoal(input: WalletGoalInput) {
@@ -682,15 +760,15 @@
                       <span class="hero-overrun">+{runningDayOverrun} min</span>
                     {/if}
                   {:else if dayState}
-                    {formatMinutesClock(dayState.settings.wakeTimeMin)} – {formatMinutesClock(dayState.settings.bedtimeMin)} · {dayState.blocks.length} blocks
+                    {formatMinutesClock(dayState.settings.wakeTimeMin)} – {formatMinutesClock(dayState.settings.bedtimeMin)} · 🐾 {inventoryCount} saved{inventoryMergeCount > 0 ? ` · ✨ ${inventoryMergeCount} merge ready` : ''}
                   {:else}
-                    See how every minute fits before bedtime
+                    Rescue creatures &amp; fit every minute before bedtime
                   {/if}
                 </p>
               </div>
             </div>
-            <span class="tile-pill" class:is-live={Boolean(runningDayBlock)}>
-              {runningDayBlock ? 'Live →' : 'Open →'}
+            <span class="tile-pill" class:is-live={Boolean(runningDayBlock || inventoryMergeCount > 0)}>
+              {runningDayBlock ? 'Live →' : inventoryMergeCount > 0 ? 'Merge ✨' : 'Open →'}
             </span>
           </button>
 
@@ -703,7 +781,7 @@
                   {#if walletState?.settings.goalName && walletState.settings.goalTargetYen > 0}
                     {walletState.settings.goalEmoji} {walletState.settings.goalName} ({formatYen(walletState.settings.goalTargetYen)})
                   {:else}
-                    Earn yen by finishing your day
+                    Merge &amp; sell rescued creatures to earn yen
                   {/if}
                 </p>
               </div>
@@ -791,7 +869,7 @@
       </section>
       <!-- eslint-enable functional/functional-parameters -->
     {:else if activePage === 'day'}
-      <!-- eslint-disable functional/functional-parameters -- Page switcher callback opens the Allowance Jar view. -->
+      <!-- eslint-disable functional/functional-parameters -- Page switcher callbacks navigate to wallet or dispatch creature inventory mutations. -->
       <ElasticDayTimeline
         {dayState}
         {now}
@@ -807,14 +885,32 @@
         onupdateblock={(id: string, input: DayBlockInput) => { void updateDayBlock(id, input); }}
         ondeleteblock={(id: string) => { void deleteDayBlock(id); }}
       />
+      <CreatureInventory
+        inventory={inventoryState}
+        walletBalanceYen={walletState?.balanceYen ?? 0}
+        busy={inventoryBusy}
+        {recentMergeId}
+        onmerge={(a: string, b: string) => { void mergeCreatures(a, b); }}
+        onsell={(id: string) => { void sellCreature(id); }}
+        onopenwallet={() => { activePage = 'wallet'; }}
+      />
       <!-- eslint-enable functional/functional-parameters -->
     {:else if activePage === 'wallet'}
-      <!-- eslint-disable functional/functional-parameters -- Page switcher callback opens Today's Elastic Day view. -->
+      <!-- eslint-disable functional/functional-parameters -- Page switcher callback opens Today's Elastic Day view and lets the child sell creatures right alongside their savings goal. -->
       <AllowanceWallet
         wallet={walletState}
         busy={walletBusy}
         onsavegoal={(input: WalletGoalInput) => { void saveWalletGoal(input); }}
         onpayout={(input: WalletPayoutInput) => { void recordWalletPayout(input); }}
+        onopenday={() => { activePage = 'day'; }}
+      />
+      <CreatureInventory
+        inventory={inventoryState}
+        walletBalanceYen={walletState?.balanceYen ?? 0}
+        busy={inventoryBusy}
+        {recentMergeId}
+        onmerge={(a: string, b: string) => { void mergeCreatures(a, b); }}
+        onsell={(id: string) => { void sellCreature(id); }}
         onopenday={() => { activePage = 'day'; }}
       />
       <!-- eslint-enable functional/functional-parameters -->

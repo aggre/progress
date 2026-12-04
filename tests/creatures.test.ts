@@ -22,8 +22,10 @@ await test('merging creatures increases per-creature yen value at every evolutio
     assert.equal(mergeBonusDeltaYen(3), 20),
     assert.equal(mergeBonusDeltaYen(4), 40),
     assert.equal(mergeBonusDeltaYen(5), 0),
-    assert.equal(creatureStageInfo('capybara', 2).name, 'Yuzu Capy'),
-    assert.equal(creatureStageInfo('mochi', 2).name, 'Berry Daifuku'),
+    assert.equal(creatureStageInfo('capybara', 3).name, 'Yuzu Capy'),
+    assert.equal(creatureStageInfo('capybara', 5).name, 'Onsen Capy'),
+    assert.equal(creatureStageInfo('mochi', 3).name, 'Sakura Pudding'),
+    assert.equal(creatureStageInfo('cat', 1).name, 'Glasses Cat'),
     assert.equal(creatureStageInfo('squirrel', 5).name, 'Starlight Squirrel'),
   ];
 });

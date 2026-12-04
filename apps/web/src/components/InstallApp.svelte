@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { isNativeApp } from '../lib/native-bridge';
 
   let visible = $state(false);
   let guidance = $state(false);
@@ -17,7 +18,7 @@
       : /Mac/.test(navigator.platform) && /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|OPR/.test(navigator.userAgent) ? 'mac' : 'other';
     // eslint-disable-next-line functional/functional-parameters -- Refresh installation visibility from current browser capabilities and display mode.
     const refresh = () => {
-      const installed = displayMode.matches || navigator.standalone === true || window.littleInstall?.installed;
+      const installed = isNativeApp() || displayMode.matches || navigator.standalone === true || window.littleInstall?.installed;
       visible = !installed && window.isSecureContext && (platform !== 'other' || !!window.littleInstall?.prompt || 'onbeforeinstallprompt' in window);
       void (installed && (guidance = false, message = ''));
     };

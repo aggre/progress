@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api, BASE_PATH, getSession, STORAGE_NAMESPACE } from '../lib/api';
   import { currentPushSubscription, disablePush, enablePush, notificationPermission, pushKeyMatches, readPreferences, updatePushTime, writePreferences, type BrowserPermission, type PushConfiguration, type PushStatus } from '../lib/browser-notifications';
+  import { isNativeApp } from '../lib/native-bridge';
   import { defaultPreferences, parsePreferences, reminderTimes, type ReminderMinutes, type ReminderPreferences } from '../lib/reminders';
 
   let { userId }: { userId: string } = $props();
@@ -153,7 +154,12 @@
     {/if}
   </div>
   <div class="reminder-status" aria-live="polite">
-    {#if ready && permission === 'unsupported'}<p>Web Push is unavailable here. Use HTTPS in a supported browser. On iPhone or iPad, add this app to your Home Screen and open it there.</p>
+    {#if ready && permission === 'unsupported'}
+      {#if isNativeApp()}
+        <p>Web Push is not used inside the iOS app. Add the Little by little Home Screen widgets to see today’s timeline and allowance balance at a glance.</p>
+      {:else}
+        <p>Web Push is unavailable here. Use HTTPS in a supported browser. On iPhone or iPad, add this app to your Home Screen and open it there.</p>
+      {/if}
     {:else if permission === 'denied'}<p>Notifications are blocked. Allow them in your browser’s site settings, then enable notifications here.</p>
     {:else if ready && !checking && !configuration.configured && !error}<p>Push notifications have not been set up on the server yet.</p>{/if}
     {#if error}<p role="alert">{error}</p><button class="retry-button" disabled={busy || checking} onclick={refresh}>Check again</button>{/if}

@@ -20,9 +20,9 @@ function migrationLine(state:MigrationState,line:string):MigrationState {
   : {...state,pending};
 }
 // eslint-disable-next-line functional/prefer-immutable-types -- The native test context owns runtime cleanup, and fixture setup returns its environment completion Promise.
-async function fixture(t:TestContext){
+async function fixture(t:TestContext,extraBindings:Readonly<Record<string,string>>={}){
  // eslint-disable-next-line functional/prefer-immutable-types -- Retain the mutable Miniflare runtime handle for this test environment.
- const mf=new Miniflare(convertV4MiniflareOptions({name:'api',modules:true,script,compatibilityDate:'2026-10-21',compatibilityFlags:['nodejs_compat'],bindings:{FRONTEND_ORIGIN:origin,APP_BASE_URL:origin+'/'},d1Databases:{DB:randomUUID()}}));
+ const mf=new Miniflare(convertV4MiniflareOptions({name:'api',modules:true,script,compatibilityDate:'2026-10-21',compatibilityFlags:['nodejs_compat'],bindings:{FRONTEND_ORIGIN:origin,APP_BASE_URL:origin+'/',...extraBindings},d1Databases:{DB:randomUUID()}}));
  // eslint-disable-next-line functional/no-expression-statements, functional/functional-parameters, functional/prefer-immutable-types -- Register runtime disposal with the test lifecycle; its callback returns the native cleanup Promise.
  t.after(()=>mf.dispose());
  // eslint-disable-next-line functional/prefer-immutable-types -- Retain the native D1 database handle used by this isolated test environment.
@@ -682,6 +682,49 @@ await test('allowance wallet credits block rewards and day-complete bonus idempo
  assert.equal(afterPayout.transactions[0]?.kind, 'payout');
  assert.equal(afterPayout.transactions[0]?.amountYen, 30);
  assert.equal(afterPayout.transactions[0]?.label, 'Sunday cash');
+});
+
+await test('ALLOWED_ORIGINS allows Capacitor iOS origin while blocking unknown origins and serving /api/widget/summary', async (t) => {
+ const f = await fixture(t, { ALLOWED_ORIGINS: `${origin},capacitor://localhost` });
+ // Unauthenticated widget request is rejected even without an Origin header (native WidgetKit request).
+ assert.equal((await f.request('/api/widget/summary', 'GET', undefined, undefined, '')).status, 401);
+
+ // Capacitor iOS origin can create a login challenge via POST and receives matching CORS header.
+ const challengeRes = await f.request('/api/auth/challenges', 'POST', { username: 'ios-user' }, undefined, 'capacitor://localhost');
+ assert.equal(challengeRes.status, 201);
+ assert.equal(challengeRes.headers.get('Access-Control-Allow-Origin'), 'capacitor://localhost');
+ const iosChallenge = await challengeRes.json() as LoginChallenge;
+
+ // Unknown origins remain blocked on both GET and POST.
+ assert.equal((await f.request('/health', 'GET', undefined, undefined, 'https://evil.example')).status, 403);
+ assert.equal((await f.request('/api/auth/challenges', 'POST', { username: 'ios-user' }, undefined, 'https://evil.example')).status, 403);
+
+ await f.bootstrap(iosChallenge, 'ios-user');
+
+ // Update wallet goal from Capacitor iOS origin.
+ const goalRes = await f.request('/api/wallet/goal', 'PUT', {
+  goalName: 'Stickers', goalEmoji: '🎀', goalTargetYen: 300, dayCompleteBonusYen: 50,
+ }, iosChallenge.sessionToken, 'capacitor://localhost');
+ assert.equal(goalRes.status, 200);
+
+ // Native WidgetKit GET without Origin header succeeds with Bearer token and returns day + wallet summary.
+ const widgetRes = await f.request('/api/widget/summary?tz=Asia/Tokyo', 'GET', undefined, iosChallenge.sessionToken, '');
+ assert.equal(widgetRes.status, 200);
+ const summary = await widgetRes.json() as {
+  dayKey: string;
+  timeZone: string;
+  familyName: string;
+  day: { blocks: Array<{ id: string }>; totalCount: number; completedCount: number };
+  wallet: { balanceYen: number; goalName: string; goalEmoji: string; goalTargetYen: number; remainingYen: number };
+ };
+ assert.equal(summary.timeZone, 'Asia/Tokyo');
+ assert.equal(summary.familyName, 'Test family');
+ assert.ok(summary.day.blocks.length >= 4);
+ assert.equal(summary.day.completedCount, 0);
+ assert.equal(summary.wallet.goalName, 'Stickers');
+ assert.equal(summary.wallet.goalEmoji, '🎀');
+ assert.equal(summary.wallet.goalTargetYen, 300);
+ assert.equal(summary.wallet.remainingYen, 300);
 });
 
 await test('a creature eaten (ghosted) by a long overrun is not rescued into inventory', async (t) => {

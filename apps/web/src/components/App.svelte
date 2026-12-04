@@ -3,7 +3,8 @@
   import { SvelteURL } from 'svelte/reactivity';
   import QRCode from 'qrcode';
   import type { Identity, LoginChallenge, LoginStatus, PendingApproval } from '@little/shared/api';
-  import { api, ApiError, BASE_PATH, STORAGE_NAMESPACE, SESSION_EXPIRED_EVENT, clearSession, getSession, saveSession, sessionStorageKey } from '../lib/api';
+  import { api, API_BASE_URL, ApiError, BASE_PATH, PUBLIC_APP_URL, STORAGE_NAMESPACE, SESSION_EXPIRED_EVENT, clearSession, getSession, saveSession, sessionStorageKey } from '../lib/api';
+  import { syncNativeSession } from '../lib/native-bridge';
   import Dashboard from './Dashboard.svelte';
   import InstallApp from './InstallApp.svelte';
   import FamilyPanel from './FamilyPanel.svelte';
@@ -82,6 +83,7 @@
       const verified = token ? await api<Readonly<{user:Readonly<Identity['user']>;family:Identity['family']}>>('/api/me', 'GET', undefined, token) : null;
       void (!token ? identity = null : getSession() === token && (
         identity = verified,
+        syncNativeSession(token, API_BASE_URL),
         error = '',
         approval && await inspectApproval()
       ));
@@ -94,8 +96,8 @@
   }
   // eslint-disable-next-line functional/prefer-immutable-types -- The QR image browser operation returns its native completion Promise.
   async function makeQr(challenge: LoginChallenge) {
-    // eslint-disable-next-line functional/prefer-immutable-types -- Configure the approval fragment on the browser URL before encoding it as a QR image.
-    const url = new SvelteURL(BASE_PATH, location.origin);
+    // eslint-disable-next-line functional/prefer-immutable-types -- Configure the approval fragment on the public web URL before encoding it as a QR image.
+    const url = PUBLIC_APP_URL ? new SvelteURL(PUBLIC_APP_URL) : new SvelteURL(BASE_PATH, location.origin);
     url.hash = `approve=${challenge.id}.${challenge.approvalToken}`;
     qrImage = await QRCode.toDataURL(url.toString(), { width: 276, margin: 2, errorCorrectionLevel: 'M', color: { dark: '#493f3c', light: '#ffffff' } });
   }

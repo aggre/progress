@@ -49,6 +49,7 @@
 * { box-sizing: border-box; }
 body {
   margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background-color: var(--canvas);
   background-image: radial-gradient(#c6b8aa40 .8px, transparent .8px);
   background-size: 28px 28px;

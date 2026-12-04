@@ -10,7 +10,7 @@ import globals from 'globals';
 export default defineConfig(
   globalIgnores([
     '**/node_modules/**', '**/dist/**', '**/.astro/**', '**/.wrangler/**',
-    'work/**', 'apps/api/worker-configuration.d.ts',
+    'work/**', 'apps/api/worker-configuration.d.ts', 'apps/ios/ios/**',
   ]),
   {
     name: 'monorepo/functional',

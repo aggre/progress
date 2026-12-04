@@ -27,6 +27,7 @@
     type WalletPayoutInput,
     type WalletStatePayload,
   } from '@little/shared/wallet';
+  import { buildWidgetSummary } from '@little/shared/widget';
   import {
     CREATURE_CATALOG,
     creatureStageInfo,
@@ -37,6 +38,7 @@
 
   import type { Identity, ScheduleRecord } from '@little/shared/api';
   import { api, BASE_PATH } from '../lib/api';
+  import { subscribeNativeRoute, syncWidgetSnapshot } from '../lib/native-bridge';
   import SettingsPanel from './SettingsPanel.svelte';
   import ActivityCard from './ActivityCard.svelte';
   import RouletteLibrary from './RouletteLibrary.svelte';
@@ -515,15 +517,32 @@
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to delete activity.'; }
     finally { dayBusy = false; }
   }
+  $effect(() => {
+    const currentDay = dayState;
+    const currentWallet = walletState;
+    // eslint-disable-next-line functional/no-conditional-statements -- Push a widget snapshot only after both day and wallet states are loaded.
+    if (!currentDay || !currentWallet) return;
+    syncWidgetSnapshot(buildWidgetSummary({
+      familyName: identity.family.name,
+      dayState: currentDay,
+      walletState: currentWallet,
+      nowMs: Date.now(),
+    }));
+  });
+  function applyNativeRoute(route: string) {
+    const validPages: Readonly<ArrayLike<FeaturePage>> = ['home', 'day', 'wallet', 'timer', 'progress', 'roulette'];
+    void (Array.from(validPages).includes(route as FeaturePage) && (activePage = route as FeaturePage));
+  }
   onMount(()=>{
     void load();
+    const stopNativeRoute = subscribeNativeRoute(applyNativeRoute);
     // eslint-disable-next-line functional/prefer-immutable-types -- Retain the native interval handle for component cleanup.
     const timer = setInterval(()=>now=Date.now(),1000);
     // eslint-disable-next-line functional/functional-parameters -- Refresh browser time and schedules when the window gains focus.
     const focus = ()=>{ now=Date.now(); void (!dialog?.open && !deleteDialog?.open && !saving && !seeding && load()); };
     window.addEventListener('focus',focus);
     // eslint-disable-next-line functional/functional-parameters -- Component cleanup cancels browser timers and removes the window listener.
-    return ()=>{clearInterval(timer);clearTimeout(toastTimer);window.removeEventListener('focus',focus);};
+    return ()=>{stopNativeRoute();clearInterval(timer);clearTimeout(toastTimer);window.removeEventListener('focus',focus);};
   });
   // eslint-disable-next-line functional/prefer-immutable-types -- This browser dialog or API operation returns its native completion Promise.
   async function openEditor(event: Readonly<ScheduleRecord> | null=null, kind: 'countdown' | 'roulette'='countdown') {

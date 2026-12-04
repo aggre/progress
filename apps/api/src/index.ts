@@ -4,6 +4,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { auth } from './auth';
 import { day } from './day';
 import { events } from './events';
+import { inventory } from './inventory';
 import { mascot } from './mascot';
 import { push } from './push';
 import { runPushReminders } from './push-scheduler';
@@ -84,6 +85,8 @@ app.route('/api/mascot',mascot);
 app.route('/api/day',day);
 // eslint-disable-next-line functional/no-expression-statements -- Mount the append-only family allowance wallet router.
 app.route('/api/wallet',wallet);
+// eslint-disable-next-line functional/no-expression-statements -- Mount the creature rescue, merge, and sell inventory router.
+app.route('/api/inventory',inventory);
 // Retain the old route while existing browser bundles refresh.
 // eslint-disable-next-line functional/no-expression-statements -- Mount the legacy schedule HTTP alias on the Hono router.
 app.route('/api/events',events);

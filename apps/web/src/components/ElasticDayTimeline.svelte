@@ -22,7 +22,14 @@
     type ElasticBlockInput,
   } from '@little/shared/elastic';
 
+  import {
+    CREATURE_CATALOG,
+    CREATURE_SPECIES_LIST,
+    creatureStageInfo,
+    type CreatureSpeciesId,
+  } from '@little/shared/creatures';
   import { formatYen } from '@little/shared/wallet';
+  import CreatureAvatar from './CreatureAvatar.svelte';
   import VideoCallOverlay from './VideoCallOverlay.svelte';
 
   let {
@@ -86,7 +93,7 @@
   let formStartClock = $state('17:00');
   let formDuration = $state(30);
   let formMinDuration = $state(15);
-  let formRewardYen = $state(0);
+  let formCreature = $state<CreatureSpeciesId>('capybara');
   let formTodayOnly = $state(false);
   let formError = $state('');
   let wakeClock = $state('07:00');
@@ -133,6 +140,7 @@
       minDurationMin: block.minDurationMin,
       status: runByBlockId[block.id]?.status ?? 'pending',
       rewardYen: block.rewardYen,
+      creatureSpecies: block.creatureSpecies,
     })),
   );
 
@@ -256,7 +264,7 @@
     formStartClock = formatMinutesClock(block.plannedStartMin);
     formDuration = block.plannedDurationMin;
     formMinDuration = block.minDurationMin;
-    formRewardYen = block.rewardYen;
+    formCreature = block.creatureSpecies;
     formTodayOnly = Boolean(block.activeDay);
     formError = '';
   }
@@ -272,7 +280,7 @@
     formStartClock = '17:00';
     formDuration = 30;
     formMinDuration = 15;
-    formRewardYen = 0;
+    formCreature = 'capybara';
     formTodayOnly = false;
     formError = '';
   }
@@ -313,7 +321,8 @@
       plannedDurationMin: Number(formDuration),
       minDurationMin: Number(safeMin),
       activeDay: formTodayOnly && dayState ? dayState.dayKey : null,
-      rewardYen: Math.max(0, Math.round(Number(formRewardYen) || 0)),
+      rewardYen: 0,
+      creatureSpecies: formCreature,
     };
     formError = '';
     void (editingBlockId ? onupdateblock(editingBlockId, payload) : oncreateblock(payload));
@@ -458,6 +467,7 @@
       {#each Array.from(barBlocks) as block (block.id)}
         {@const startPct = pctOf(block.startMin)}
         {@const sizePct = widthPctOf(block.durationMin)}
+        {@const blockMood = block.isDone ? 'rescued' : block.state === 'shrunk' || block.state === 'over-full' ? 'nervous' : block.isRunning ? 'running' : 'idle'}
         <button
           type="button"
           class="elastic-block"
@@ -472,7 +482,11 @@
           onclick={() => { selectedBlockId = block.id; }}
           aria-label={`${block.title}, ${block.durationMin} minutes, ${formatMinutesClock(block.startMin)} to ${formatMinutesClock(block.endMin)}`}
         >
-          <span class="block-emoji" aria-hidden="true">{block.emoji}</span>
+          {#if block.role !== 'anchor'}
+            <CreatureAvatar species={block.creatureSpecies} level={1} mood={blockMood} size={34} />
+          {:else}
+            <span class="block-emoji" aria-hidden="true">{block.emoji}</span>
+          {/if}
           <span class="block-label">{block.title}</span>
           <span class="block-dur">
             {#if block.state === 'shrunk'}
@@ -489,7 +503,7 @@
             <span class="role-badge" title="Fixed anchor time">📌</span>
           {/if}
           {#if block.isDone}
-            <span class="done-badge" aria-label="Done">✓</span>
+            <span class="done-badge" aria-label="Rescued">✓</span>
           {/if}
         </button>
       {/each}
@@ -502,19 +516,20 @@
       {/each}
     </div>
 
-    <!-- Ghosts tray: activities squeezed below minimum -->
+    <!-- Ghosts tray: activities squeezed below minimum (eaten!) -->
     {#if layout.ghosts.length > 0}
-      <div class="ghosts-tray" aria-label="Activities with no time left today">
+      <div class="ghosts-tray" aria-label="Creatures eaten by an overrun today">
         <div class="ghosts-heading">
           <span aria-hidden="true">👻</span>
-          <strong>No time left today</strong>
+          <strong>Eaten today — no time left!</strong>
         </div>
         <div class="ghosts-list">
           {#each Array.from(layout.ghosts) as ghost (ghost.id)}
+            {@const lostStage = creatureStageInfo(ghost.creatureSpecies, 1)}
             <div class="ghost-chip">
-              <span class="ghost-emoji" aria-hidden="true">{ghost.emoji}</span>
+              <CreatureAvatar species={ghost.creatureSpecies} level={1} mood="eaten" size={28} />
               <span class="ghost-name">{ghost.title}</span>
-              <span class="ghost-lost">({ghost.plannedDurationMin}m lost)</span>
+              <span class="ghost-lost">({lostStage.name} eaten · {ghost.plannedDurationMin}m lost)</span>
             </div>
           {/each}
         </div>
@@ -522,26 +537,39 @@
     {/if}
   </div>
 
-  <!-- Focused Activity Card: live elapsed timer, start/done actions, and What-If preview -->
+  <!-- Focused Activity Card: live elapsed timer, start/done rescue actions, and What-If preview -->
   {#if activeSelection}
+    {@const activeStage = creatureStageInfo(activeSelection.creatureSpecies, 1)}
+    {@const activeSpec = CREATURE_CATALOG[activeSelection.creatureSpecies]}
+    {@const activeMood = activeSelection.state === 'ghost' ? 'eaten' : activeSelection.isDone ? 'rescued' : activeSelection.state === 'shrunk' || activeSelection.state === 'over-full' ? 'nervous' : activeSelection.isRunning ? 'running' : 'idle'}
     <div class="focus-card" style={`--focus-bg:${activeSelection.color}`}>
       <div class="focus-main">
-        <span class="focus-emoji" aria-hidden="true">{activeSelection.emoji}</span>
+        {#if activeSelection.role !== 'anchor'}
+          <span class="focus-creature-wrap">
+            <CreatureAvatar species={activeSelection.creatureSpecies} level={1} mood={activeMood} size={58} />
+          </span>
+        {:else}
+          <span class="focus-emoji" aria-hidden="true">{activeSelection.emoji}</span>
+        {/if}
         <div class="focus-copy">
           <div class="focus-title-row">
             <h2>{activeSelection.title}</h2>
             <span class="focus-role">{roleIcons[activeSelection.role]} {roleLabels[activeSelection.role]}</span>
-            {#if activeSelection.rewardYen > 0}
-              <span class="reward-badge">🪙 +{formatYen(activeSelection.rewardYen)}</span>
+            {#if activeSelection.role !== 'anchor'}
+              <span class="creature-tag" style={`--ct-tint:${activeSpec.tint}`}>
+                {activeSpec.emoji} {activeStage.name}
+              </span>
             {/if}
           </div>
           <p class="focus-meta">
             {formatMinutesClock(activeSelection.startMin)} – {formatMinutesClock(activeSelection.endMin)}
             ·
             {#if activeSelection.state === 'ghost'}
-              <b class="meta-danger">No time left today</b>
+              <b class="meta-danger">{activeStage.name} was eaten today — finish or shorten the overrun to bring them back!</b>
             {:else if activeSelection.state === 'shrunk'}
-              <b class="meta-warn">{activeSelection.durationMin} min left</b> (was {activeSelection.plannedDurationMin} min)
+              <b class="meta-warn">{activeSelection.durationMin} min left</b> (was {activeSelection.plannedDurationMin} min · {activeStage.name} is getting squeezed!)
+            {:else if activeSelection.isDone && activeSelection.role !== 'anchor'}
+              <b>{activeStage.name} safely rescued into your inventory!</b>
             {:else}
               {activeSelection.durationMin} min
             {/if}
@@ -564,15 +592,17 @@
       {/if}
 
       <div class="focus-actions">
-        {#if activeSelection.isRunning}
+        {#if activeSelection.state === 'ghost'}
+          <span class="eaten-pill">👻 Eaten — cannot rescue while 0m left</span>
+        {:else if activeSelection.isRunning}
           <button type="button" class="btn-done" disabled={busy} onclick={() => oncomplete(activeSelection.id)}>
-            {activeSelection.rewardYen > 0 ? `✓ Finish & earn ${formatYen(activeSelection.rewardYen)}` : '✓ We finished!'}
+            ✓ Finish &amp; rescue {activeStage.name}
           </button>
           <button type="button" class="btn-soft" disabled={busy} onclick={() => onstop(activeSelection.id)}>
             Reset
           </button>
         {:else if activeSelection.isDone}
-          <span class="completed-pill">✓ Finished today!</span>
+          <span class="completed-pill">✓ Rescued {activeStage.name}!</span>
           <button type="button" class="btn-soft" disabled={busy} onclick={() => onstop(activeSelection.id)}>
             Undo
           </button>
@@ -581,7 +611,7 @@
             ▶ Start now
           </button>
           <button type="button" class="btn-done" disabled={busy} onclick={() => { closeWhatIf(); oncomplete(activeSelection.id); }}>
-            {activeSelection.rewardYen > 0 ? `✓ Done (+${formatYen(activeSelection.rewardYen)})` : '✓ Mark done'}
+            ✓ Done · rescue {activeSpec.emoji}
           </button>
           {#if !liveRunningBlock}
             <button
@@ -726,13 +756,28 @@
                 <input type="number" min="0" max={formDuration} step="5" bind:value={formMinDuration} />
               </label>
             {/if}
-            {#if formRole !== 'anchor'}
-              <label class="grow-field">
-                <span>Allowance reward (¥, default 0)</span>
-                <input type="number" min="0" max="100000" step="10" bind:value={formRewardYen} />
-              </label>
-            {/if}
           </div>
+
+          {#if formRole !== 'anchor'}
+            <div class="creature-field">
+              <span class="field-label">Creature friend (rescued when finished)</span>
+              <div class="creature-picker">
+                {#each Array.from(CREATURE_SPECIES_LIST) as sp (sp)}
+                  {@const spInfo = CREATURE_CATALOG[sp]}
+                  <button
+                    type="button"
+                    class="creature-choice"
+                    class:selected={formCreature === sp}
+                    style={`--cc-tint:${spInfo.tint}`}
+                    onclick={() => { formCreature = sp; }}
+                  >
+                    <CreatureAvatar species={sp} level={1} size={28} />
+                    <span>{spInfo.label}</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
 
           <div class="swatch-row">
             {#each Object.values(palette) as swatch (swatch)}
@@ -768,11 +813,12 @@
         <h3>Scheduled blocks</h3>
         <div class="manage-list">
           {#each Array.from(blocks) as block (block.id)}
+            {@const blockSpec = CREATURE_CATALOG[block.creatureSpecies]}
             <div class="manage-row">
               <span class="manage-title">
                 {block.emoji} <b>{block.title}</b>
                 <small>
-                  {formatMinutesClock(block.plannedStartMin)} · {block.plannedDurationMin}m ({roleLabels[block.role]}){block.rewardYen > 0 ? ` · +${formatYen(block.rewardYen)}` : ''}
+                  {formatMinutesClock(block.plannedStartMin)} · {block.plannedDurationMin}m ({roleLabels[block.role]}){block.role !== 'anchor' ? ` · ${blockSpec.emoji} ${blockSpec.label}` : ''}
                 </small>
               </span>
               <div class="manage-btns">
@@ -820,7 +866,6 @@
   .warning-icon { font-size: 22px; line-height: 1; }
   .wallet-pill { border: 1.5px solid #e6c25b; background: #fff9e3; color: var(--ink); border-radius: 999px; padding: 8px 15px; font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
   .wallet-pill:hover { background: var(--pastel-lemon); }
-  .reward-badge { font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 999px; background: #fff9e3; border: 1px solid #e6c25b; color: #7c5800; }
   .edit-toggle { border: 1.5px solid var(--border-strong); background: var(--surface); border-radius: 999px; padding: 8px 16px; font-size: 13px; font-weight: 800; }
   .edit-toggle:hover { background: var(--surface-soft); }
 
@@ -960,6 +1005,14 @@
   .manage-title small { color: var(--text-muted); font-size: 12px; }
   .manage-btns { display: flex; gap: 6px; }
   .manage-btns button { padding: 6px 12px; font-size: 12px; }
+  .focus-creature-wrap { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 20px; background: rgba(255, 255, 255, .75); border: 1.5px solid rgba(73, 63, 60, .12); flex-shrink: 0; }
+  .creature-tag { padding: 3px 9px; border-radius: 999px; background: var(--ct-tint); border: 1px solid rgba(73, 63, 60, .14); font-size: 11px; font-weight: 800; color: var(--ink); }
+  .eaten-pill { padding: 8px 14px; border-radius: 999px; background: var(--danger-soft); border: 1.5px solid var(--danger-border); color: var(--danger); font-size: 12px; font-weight: 800; }
+  .creature-field { display: flex; flex-direction: column; gap: 6px; }
+  .field-label { font-size: 12px; font-weight: 800; color: var(--text-secondary); }
+  .creature-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+  .creature-choice { display: flex; align-items: center; gap: 7px; padding: 7px 10px; border-radius: 14px; border: 1.5px solid var(--border); background: var(--cc-tint); font-size: 12px; font-weight: 700; color: var(--ink); }
+  .creature-choice.selected { border-color: var(--ink); box-shadow: 0 0 0 2px rgba(73, 63, 60, .14); }
 
   /* Vertical Elastic Bar on Phones */
   @media (max-width: 680px) {

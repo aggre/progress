@@ -150,7 +150,7 @@
       <span class="balance-label">In my jar right now</span>
       <strong class="balance-amount">{formatYen(balanceYen)}</strong>
       <p class="bonus-note">
-        Finish every activity in a day for a <b>+{formatYen(settings.dayCompleteBonusYen)}</b> bonus!
+        Rescue creatures on Today’s Day, merge twins to level up, and sell them below for yen! Finish every activity without any eaten for a <b>Lv.2 bonus friend</b> 🌟
       </p>
     </div>
   </div>

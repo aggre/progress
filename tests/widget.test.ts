@@ -10,19 +10,19 @@ const sampleDayState: DayStatePayload = {
   blocks: [
     {
       id: 'b-school', title: 'School', emoji: '🏫', color: '#8ecae6', role: 'anchor', kind: 'activity',
-      plannedStartMin: 510, plannedDurationMin: 300, minDurationMin: 300, sortOrder: 0, activeDay: null, rewardYen: 0,
+      plannedStartMin: 510, plannedDurationMin: 300, minDurationMin: 300, sortOrder: 0, activeDay: null, rewardYen: 0, creatureSpecies: 'seal',
     },
     {
       id: 'b-homework', title: 'Homework', emoji: '✏️', color: '#f8daae', role: 'protected', kind: 'activity',
-      plannedStartMin: 960, plannedDurationMin: 45, minDurationMin: 45, sortOrder: 1, activeDay: null, rewardYen: 30,
+      plannedStartMin: 960, plannedDurationMin: 45, minDurationMin: 45, sortOrder: 1, activeDay: null, rewardYen: 30, creatureSpecies: 'capybara',
     },
     {
       id: 'b-call', title: 'Video call', emoji: '📞', color: '#f4b8b1', role: 'absorbent', kind: 'video_call',
-      plannedStartMin: 1020, plannedDurationMin: 20, minDurationMin: 0, sortOrder: 2, activeDay: '2026-12-03', rewardYen: 0,
+      plannedStartMin: 1020, plannedDurationMin: 20, minDurationMin: 0, sortOrder: 2, activeDay: '2026-12-03', rewardYen: 0, creatureSpecies: 'chick',
     },
     {
       id: 'b-play', title: 'Free play', emoji: '🎮', color: '#d2e7b9', role: 'absorbent', kind: 'activity',
-      plannedStartMin: 1050, plannedDurationMin: 60, minDurationMin: 0, sortOrder: 3, activeDay: null, rewardYen: 20,
+      plannedStartMin: 1050, plannedDurationMin: 60, minDurationMin: 0, sortOrder: 3, activeDay: null, rewardYen: 20, creatureSpecies: 'bunny',
     },
   ],
   runs: [

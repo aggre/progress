@@ -1,10 +1,14 @@
 import { Hono } from 'hono';
 import { always } from 'ramda';
 import type { User } from '@little/shared/api';
+import { defaultSpeciesForSeed, isCreatureSpecies, type CreatureSpeciesId } from '@little/shared/creatures';
 import {
+  computeRunningOverrunMin,
   DEFAULT_BEDTIME_MIN,
   DEFAULT_WAKE_TIME_MIN,
+  localMinutesOfDay,
   MAX_DAY_BLOCKS,
+  recomputeElasticDay,
   STARTER_DAY_BLOCKS,
   validateDayBlockInput,
   validateDaySettings,
@@ -14,11 +18,13 @@ import {
   type DayBlockRun,
   type DaySettings,
   type DayStatePayload,
+  type ElasticBlockInput,
   type RunStatus,
 } from '@little/shared/elastic';
 import { localDayKey, safeTimeZone } from '@little/shared/mascot';
+import { loadInventoryState, rescueCreatureForBlock } from './inventory';
 import { jsonObject, requireAuth, throttle } from './security';
-import { creditBlockCompletion, loadWalletState } from './wallet';
+import { loadWalletState } from './wallet';
 import type { AppEnv } from './types';
 
 type WriteResult = Readonly<{ meta: Readonly<{ changes: number }> }>;
@@ -46,6 +52,7 @@ interface BlockRow {
   readonly sort_order: number;
   readonly active_day: string | null;
   readonly reward_yen?: number;
+  readonly creature_species?: string;
 }
 
 interface RunRow {
@@ -65,6 +72,10 @@ function mapSettings(row: SettingsRow): DaySettings {
   };
 }
 
+function resolveSpecies(value: unknown, seed: string): CreatureSpeciesId {
+  return isCreatureSpecies(value) ? value : defaultSpeciesForSeed(seed);
+}
+
 function mapBlock(row: BlockRow): DayBlock {
   return {
     id: row.id,
@@ -79,6 +90,7 @@ function mapBlock(row: BlockRow): DayBlock {
     sortOrder: row.sort_order,
     activeDay: row.active_day,
     rewardYen: row.reward_yen ?? 0,
+    creatureSpecies: resolveSpecies(row.creature_species, row.id || row.title),
   };
 }
 
@@ -111,12 +123,12 @@ async function ensureDaySettings(db: D1Database, user: Readonly<User>, requested
       db.prepare(`
         INSERT INTO day_blocks (
           id, family_id, created_by, title, emoji, color, role, kind,
-          planned_start_min, planned_duration_min, min_duration_min, reward_yen, sort_order, active_day, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+          planned_start_min, planned_duration_min, min_duration_min, reward_yen, creature_species, sort_order, active_day, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
       `).bind(
         crypto.randomUUID(), user.familyId, user.id, block.title, block.emoji, block.color,
         block.role, block.kind, block.plannedStartMin, block.plannedDurationMin, block.minDurationMin,
-        block.rewardYen, index, stamp, stamp,
+        block.rewardYen, block.creatureSpecies, index, stamp, stamp,
       ));
     // eslint-disable-next-line functional/no-expression-statements -- Execute atomic D1 batch to create default family settings and starter blocks.
     await db.batch([
@@ -214,13 +226,13 @@ day.post('/blocks', async c => {
   const result: WriteResult = await c.env.DB.prepare(`
     INSERT INTO day_blocks (
       id, family_id, created_by, title, emoji, color, role, kind,
-      planned_start_min, planned_duration_min, min_duration_min, reward_yen, sort_order, active_day, created_at, updated_at
+      planned_start_min, planned_duration_min, min_duration_min, reward_yen, creature_species, sort_order, active_day, created_at, updated_at
     )
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM day_blocks WHERE family_id = ?), 0), ?, ?, ?
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM day_blocks WHERE family_id = ?), 0), ?, ?, ?
     WHERE (SELECT COUNT(*) FROM day_blocks WHERE family_id = ? AND (active_day IS NULL OR active_day = COALESCE(?, ''))) < ?
   `).bind(
     id, user.familyId, user.id, input.title, input.emoji, input.color, input.role, input.kind,
-    input.plannedStartMin, input.plannedDurationMin, input.minDurationMin, input.rewardYen,
+    input.plannedStartMin, input.plannedDurationMin, input.minDurationMin, input.rewardYen, input.creatureSpecies,
     user.familyId, input.activeDay, stamp, stamp,
     user.familyId, input.activeDay, MAX_DAY_BLOCKS,
   ).run();
@@ -251,11 +263,11 @@ day.put('/blocks/:id', async c => {
   const result: WriteResult = await c.env.DB.prepare(`
     UPDATE day_blocks
     SET title = ?, emoji = ?, color = ?, role = ?, kind = ?,
-        planned_start_min = ?, planned_duration_min = ?, min_duration_min = ?, reward_yen = ?, active_day = ?, updated_at = ?
+        planned_start_min = ?, planned_duration_min = ?, min_duration_min = ?, reward_yen = ?, creature_species = ?, active_day = ?, updated_at = ?
     WHERE id = ? AND family_id = ?
   `).bind(
     input.title, input.emoji, input.color, input.role, input.kind,
-    input.plannedStartMin, input.plannedDurationMin, input.minDurationMin, input.rewardYen, input.activeDay, stamp,
+    input.plannedStartMin, input.plannedDurationMin, input.minDurationMin, input.rewardYen, input.creatureSpecies, input.activeDay, stamp,
     id, user.familyId,
   ).run();
 
@@ -268,11 +280,11 @@ day.put('/blocks/:id', async c => {
 day.delete('/blocks/:id', async c => {
   const user: Readonly<User> = c.get('identity').user;
   const allowed = await throttle(c, 'day-write', 60, 60, user.id);
-  const result: WriteResult | null = allowed
+  const result: WriteResult = allowed
     ? await c.env.DB.prepare('DELETE FROM day_blocks WHERE id = ? AND family_id = ?').bind(c.req.param('id'), user.familyId).run()
-    : null;
+    : { meta: { changes: 0 } };
   return !allowed ? c.json({ error: 'Please slow down.' }, 429)
-    : result?.meta.changes ? c.json({ ok: true }) : c.json({ error: 'This block no longer exists.' }, 404);
+    : result.meta.changes ? c.json({ ok: true }) : c.json({ error: 'This block no longer exists.' }, 404);
 });
 
 // eslint-disable-next-line functional/no-expression-statements, functional/prefer-immutable-types -- Start a day block for today, clearing any previously running block.
@@ -332,7 +344,7 @@ day.post('/blocks/:id/stop', async c => {
   return c.json(await loadDayState(c.env.DB, user, zone));
 });
 
-// eslint-disable-next-line functional/no-expression-statements, functional/prefer-immutable-types -- Mark a block complete for today and credit positive allowance rewards idempotently.
+// eslint-disable-next-line functional/no-expression-statements, functional/prefer-immutable-types -- Mark a block complete for today and rescue its creature into inventory if it was not eaten.
 day.post('/blocks/:id/complete', async c => {
   const user: Readonly<User> = c.get('identity').user;
   const allowed = await throttle(c, 'day-write', 90, 60, user.id);
@@ -350,6 +362,39 @@ day.post('/blocks/:id/complete', async c => {
     .bind(blockId, user.familyId).first<BlockRow>();
   // eslint-disable-next-line functional/no-conditional-statements -- Return 404 if block is not found in family.
   if (!block) return c.json({ error: 'This block no longer exists.' }, 404);
+
+  // Compute current elastic layout before completing so eaten (ghosted) blocks do not yield creatures.
+  const beforeState = await loadDayState(c.env.DB, user, zone);
+  const runningRun = Array.from(beforeState.runs).find(run => run.status === 'running') ?? null;
+  const runningBlock = runningRun
+    ? Array.from(beforeState.blocks).find(item => item.id === runningRun.blockId) ?? null
+    : null;
+  const overrunMin = runningBlock && runningRun
+    ? computeRunningOverrunMin(runningBlock.plannedDurationMin, runningRun.startedAt, nowMs)
+    : 0;
+  const beforeLayout = recomputeElasticDay({
+    wakeTimeMin: beforeState.settings.wakeTimeMin,
+    bedtimeMin: beforeState.settings.bedtimeMin,
+    blocks: Array.from(beforeState.blocks).map((item): ElasticBlockInput => ({
+      id: item.id,
+      title: item.title,
+      emoji: item.emoji,
+      color: item.color,
+      role: item.role,
+      kind: item.kind,
+      plannedStartMin: item.plannedStartMin,
+      plannedDurationMin: item.plannedDurationMin,
+      minDurationMin: item.minDurationMin,
+      status: Array.from(beforeState.runs).find(r => r.blockId === item.id)?.status ?? 'pending',
+      rewardYen: item.rewardYen,
+      creatureSpecies: item.creatureSpecies,
+    })),
+    nowMin: Math.round(localMinutesOfDay(nowMs, zone)),
+    runningBlockId: runningBlock ? runningBlock.id : null,
+    overrunMin,
+  });
+  const eatenBlockIds: Readonly<ArrayLike<string>> = Array.from(beforeLayout.ghosts).map(ghost => ghost.id);
+  const isEaten = Array.from(eatenBlockIds).includes(blockId);
 
   const existingRun = await c.env.DB.prepare(`
     SELECT block_id, day_key, status, started_at, completed_at, actual_duration_min
@@ -374,20 +419,35 @@ day.post('/blocks/:id/complete', async c => {
   const completedIds: Readonly<ArrayLike<string>> = Array.from(nextState.runs)
     .filter(run => run.status === 'done')
     .map(run => run.blockId);
-  const { creditedYen, bonusYen } = await creditBlockCompletion(
+
+  const rescue = await rescueCreatureForBlock(
     c.env.DB,
     user,
     dayKey,
-    { id: block.id, title: block.title, emoji: block.emoji, rewardYen: block.reward_yen ?? 0 },
+    {
+      id: block.id,
+      title: block.title,
+      role: block.role,
+      creatureSpecies: resolveSpecies(block.creature_species, block.id || block.title),
+    },
     nextState.blocks,
     completedIds,
+    eatenBlockIds,
   );
-  const walletState = await loadWalletState(c.env.DB, user.familyId);
+  const [inventoryState, walletState] = await Promise.all([
+    loadInventoryState(c.env.DB, user.familyId),
+    loadWalletState(c.env.DB, user.familyId),
+  ]);
 
   return c.json({
-    creditedYen,
-    bonusYen,
+    creditedYen: 0,
+    bonusYen: 0,
+    eaten: isEaten,
+    rescued: rescue.rescued,
+    bonusCreature: rescue.bonusCreature,
+    inventoryFull: rescue.inventoryFull,
     state: nextState,
+    inventory: inventoryState,
     wallet: walletState,
   });
 });

@@ -28,7 +28,7 @@ async function fixture(t:TestContext,extraBindings:Readonly<Record<string,string
  // eslint-disable-next-line functional/prefer-immutable-types -- Retain the native D1 database handle used by this isolated test environment.
  const db=await mf.getD1Database('DB');
  // eslint-disable-next-line functional/no-loop-statements -- Read and apply migration files in order against this isolated D1 environment.
- for(const file of ['0001_events.sql','0002_family_auth.sql','0003_web_push.sql','0004_roulettes.sql','0005_activity_plans.sql','0006_mascot.sql','0007_elastic_day.sql','0008_allowance_wallet.sql']){
+ for(const file of ['0001_events.sql','0002_family_auth.sql','0003_web_push.sql','0004_roulettes.sql','0005_activity_plans.sql','0006_mascot.sql','0007_elastic_day.sql','0008_allowance_wallet.sql','0009_creature_inventory.sql']){
   const source=await readFile(new URL('../migrations/'+file,import.meta.url),'utf8');
   const migration=source.split('\n').reduce(migrationLine,{pending:'',statements:{},count:0});
   // eslint-disable-next-line functional/no-loop-statements -- Await each D1 schema write before applying dependent migration statements.
@@ -590,46 +590,97 @@ await test('allowance wallet credits block rewards and day-complete bonus idempo
  assert.equal(withGoal.settings.goalTargetYen, 500);
  assert.equal(withGoal.settings.dayCompleteBonusYen, 40);
 
- // Seed starter day blocks (Homework ¥30, Crafts ¥20, Dance ¥30, Free play ¥0, plus anchors).
+ // Seed starter day blocks (Homework capybara, Crafts mochi, Dance squirrel, Free play bunny, plus anchors).
  const day = await (await f.request('/api/day?tz=Asia/Tokyo', 'GET', undefined, kid.sessionToken)).json() as {
-  blocks: Array<{ id: string; title: string; role: string; rewardYen: number }>;
+  blocks: Array<{ id: string; title: string; role: string; creatureSpecies: string }>;
  };
  const nonAnchors = day.blocks.filter(b => b.role !== 'anchor');
  assert.ok(nonAnchors.length >= 4);
 
- // Completing the first rewarded block credits its reward once (idempotent on retry/undo).
- const homework = nonAnchors.find(b => b.rewardYen > 0)!;
- const firstDone = await (await f.request(`/api/day/blocks/${homework.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).json() as {
-  creditedYen: number; bonusYen: number; wallet: typeof initialWallet;
- };
- assert.equal(firstDone.creditedYen, homework.rewardYen);
- assert.equal(firstDone.bonusYen, 0);
- assert.equal(firstDone.wallet.balanceYen, homework.rewardYen);
+ // Add a second capybara activity so the child can rescue two Lv.1 capybaras and merge them into Lv.2!
+ const extraRes = await f.request('/api/day/blocks?tz=Asia/Tokyo', 'POST', {
+  title: 'Reading', emoji: '📖', color: '#f2f6bd', role: 'flexible', kind: 'activity',
+  plannedStartMin: 990, plannedDurationMin: 20, minDurationMin: 10, creatureSpecies: 'capybara',
+ }, parent.sessionToken);
+ assert.equal(extraRes.status, 201);
+ const extraCreated = await extraRes.json() as { block: { id: string } };
 
- // Undo and re-complete does NOT double-credit or deduct money.
+ // Completing Homework rescues one Lv.1 capybara idempotently (undo + re-complete does not duplicate).
+ const homework = nonAnchors.find(b => b.creatureSpecies === 'capybara')!;
+ const firstDone = await (await f.request(`/api/day/blocks/${homework.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).json() as {
+  rescued: { id: string; species: string; level: number } | null;
+  bonusCreature: { id: string; species: string; level: number } | null;
+  inventory: { items: Array<{ id: string; species: string; level: number }> };
+  wallet: typeof initialWallet;
+ };
+ assert.equal(firstDone.rescued?.species, 'capybara');
+ assert.equal(firstDone.rescued?.level, 1);
+ assert.equal(firstDone.bonusCreature, null);
+ assert.equal(firstDone.wallet.balanceYen, 0);
+
+ // Undo and re-complete does NOT duplicate the rescued creature.
  await f.request(`/api/day/blocks/${homework.id}/stop`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken);
  const retryDone = await (await f.request(`/api/day/blocks/${homework.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).json() as typeof firstDone;
- assert.equal(retryDone.creditedYen, 0);
- assert.equal(retryDone.wallet.balanceYen, homework.rewardYen);
+ assert.equal(retryDone.rescued, null);
+ assert.equal(retryDone.inventory.items.length, 1);
 
- // Complete all remaining non-anchor blocks -> earns their rewards + the ¥40 day-complete bonus exactly once.
- const expectedBlockSum = nonAnchors.reduce((sum, b) => sum + b.rewardYen, 0);
- // eslint-disable-next-line functional/no-loop-statements -- Complete each remaining planned activity sequentially through the API.
+ // Complete the second capybara block -> now we have two Lv.1 capybaras in inventory.
+ const secondCapyDone = await (await f.request(`/api/day/blocks/${extraCreated.block.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).json() as typeof firstDone;
+ assert.equal(secondCapyDone.rescued?.species, 'capybara');
+ assert.equal(secondCapyDone.inventory.items.length, 2);
+
+ // Merge the two Lv.1 capybaras into one Lv.2 Yuzu Capy (worth ¥25 instead of ¥10 + ¥10).
+ const [capy1, capy2] = secondCapyDone.inventory.items;
+ const mergeRes = await f.request('/api/inventory/merge', 'POST', { firstId: capy1.id, secondId: capy2.id }, kid.sessionToken);
+ assert.equal(mergeRes.status, 201);
+ const mergedPayload = await mergeRes.json() as {
+  merged: { id: string; species: string; level: number };
+  inventory: { items: Array<{ id: string; species: string; level: number }> };
+ };
+ assert.equal(mergedPayload.merged.species, 'capybara');
+ assert.equal(mergedPayload.merged.level, 2);
+ assert.equal(mergedPayload.inventory.items.length, 1);
+
+ // Double-merging already consumed creatures fails cleanly.
+ assert.equal((await f.request('/api/inventory/merge', 'POST', { firstId: capy1.id, secondId: capy2.id }, kid.sessionToken)).status, 404);
+
+ // Complete every remaining non-anchor block cleanly -> earns their creatures + a Lv.2 full-day bonus creature.
+ // eslint-disable-next-line functional/no-loop-statements -- Complete remaining planned blocks sequentially through the API.
  for (const block of nonAnchors.filter(b => b.id !== homework.id)) {
   await f.request(`/api/day/blocks/${block.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken);
  }
- const afterAll = await (await f.request('/api/wallet', 'GET', undefined, kid.sessionToken)).json() as typeof initialWallet;
- assert.equal(afterAll.balanceYen, expectedBlockSum + 40);
- assert.equal(afterAll.transactions.filter(tx => tx.kind === 'bonus').length, 1);
+ const afterAllInv = await (await f.request('/api/inventory', 'GET', undefined, kid.sessionToken)).json() as {
+  items: Array<{ id: string; species: string; level: number; sourceLabel: string }>;
+  totalRescued: number;
+  totalMerged: number;
+ };
+ assert.ok(afterAllInv.items.some(item => item.level === 2 && item.sourceLabel.includes('Bonus')));
+ assert.equal(afterAllInv.totalMerged, 1);
+
+ // Sell the merged Lv.2 capybara (+¥25) and the Lv.2 bonus creature (+¥25) -> wallet reaches ¥50.
+ const sell1 = await (await f.request(`/api/inventory/${mergedPayload.merged.id}/sell`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).json() as {
+  soldYen: number;
+  wallet: typeof initialWallet;
+ };
+ assert.equal(sell1.soldYen, 25);
+ assert.equal(sell1.wallet.balanceYen, 25);
+
+ // Selling the same creature again is rejected.
+ assert.equal((await f.request(`/api/inventory/${mergedPayload.merged.id}/sell`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).status, 404);
+
+ const bonusItem = afterAllInv.items.find(item => item.sourceLabel.includes('Bonus'))!;
+ const sell2 = await (await f.request(`/api/inventory/${bonusItem.id}/sell`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken)).json() as typeof sell1;
+ assert.equal(sell2.soldYen, 25);
+ assert.equal(sell2.wallet.balanceYen, 50);
 
  // Parent cannot pay out more than the balance, and valid payouts append a payout entry and reduce balance.
- assert.equal((await f.request('/api/wallet/payout', 'POST', { amountYen: afterAll.balanceYen + 10 }, parent.sessionToken)).status, 400);
- const payoutRes = await f.request('/api/wallet/payout', 'POST', { amountYen: 50, label: 'Sunday cash' }, parent.sessionToken);
+ assert.equal((await f.request('/api/wallet/payout', 'POST', { amountYen: 60 }, parent.sessionToken)).status, 400);
+ const payoutRes = await f.request('/api/wallet/payout', 'POST', { amountYen: 30, label: 'Sunday cash' }, parent.sessionToken);
  assert.equal(payoutRes.status, 201);
  const afterPayout = await payoutRes.json() as typeof initialWallet;
- assert.equal(afterPayout.balanceYen, expectedBlockSum + 40 - 50);
+ assert.equal(afterPayout.balanceYen, 20);
  assert.equal(afterPayout.transactions[0]?.kind, 'payout');
- assert.equal(afterPayout.transactions[0]?.amountYen, 50);
+ assert.equal(afterPayout.transactions[0]?.amountYen, 30);
  assert.equal(afterPayout.transactions[0]?.label, 'Sunday cash');
 });
 
@@ -674,5 +725,37 @@ await test('ALLOWED_ORIGINS allows Capacitor iOS origin while blocking unknown o
  assert.equal(summary.wallet.goalEmoji, '🎀');
  assert.equal(summary.wallet.goalTargetYen, 300);
  assert.equal(summary.wallet.remainingYen, 300);
+});
+
+await test('a creature eaten (ghosted) by a long overrun is not rescued into inventory', async (t) => {
+ const f = await fixture(t);
+ const kid = await f.challenge('overrun-kid');
+ await f.bootstrap(kid, 'overrun-kid');
+
+ const day = await (await f.request('/api/day?tz=Asia/Tokyo', 'GET', undefined, kid.sessionToken)).json() as {
+  dayKey: string;
+  blocks: Array<{ id: string; title: string; role: string; creatureSpecies: string }>;
+ };
+ const homework = day.blocks.find(b => b.title === 'Homework')!;
+ const freePlay = day.blocks.find(b => b.role === 'absorbent')!;
+
+ // Start Homework, then wind its started_at back 120 minutes in D1 so its overrun eats Free play (45m absorbent).
+ const startRes = await f.request(`/api/day/blocks/${homework.id}/start`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken);
+ assert.equal(startRes.status, 200);
+ const longAgo = new Date(Date.now() - 120 * 60_000).toISOString();
+ await f.db.prepare('UPDATE day_block_runs SET started_at = ? WHERE day_key = ? AND block_id = ?')
+  .bind(longAgo, day.dayKey, homework.id).run();
+
+ // Attempting to complete the eaten Free play block marks eaten=true and rescues NO creature.
+ const eatenRes = await f.request(`/api/day/blocks/${freePlay.id}/complete`, 'POST', { tz: 'Asia/Tokyo' }, kid.sessionToken);
+ assert.equal(eatenRes.status, 200);
+ const eatenBody = await eatenRes.json() as {
+  eaten: boolean;
+  rescued: unknown;
+  inventory: { items: Array<{ id: string }> };
+ };
+ assert.equal(eatenBody.eaten, true);
+ assert.equal(eatenBody.rescued, null);
+ assert.equal(eatenBody.inventory.items.length, 0);
 });
 /* eslint-enable functional/no-expression-statements, functional/prefer-immutable-types */

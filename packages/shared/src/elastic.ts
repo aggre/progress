@@ -222,7 +222,7 @@ export const STARTER_DAY_BLOCKS: Readonly<ArrayLike<DayBlockInput>> = [
     minDurationMin: 0,
     activeDay: null,
     rewardYen: 0,
-    creatureSpecies: 'bunny',
+    creatureSpecies: 'cat',
   },
   {
     title: 'Bedtime',

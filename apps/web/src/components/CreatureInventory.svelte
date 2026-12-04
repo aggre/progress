@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     canMergeCreatures,
     CREATURE_CATALOG,
@@ -13,6 +14,19 @@
   } from '@little/shared/creatures';
   import { formatYen } from '@little/shared/wallet';
   import CreatureAvatar from './CreatureAvatar.svelte';
+
+  interface PointerDragState {
+    readonly pointerId: number;
+    readonly creatureId: string;
+    readonly startX: number;
+    readonly startY: number;
+    readonly x: number;
+    readonly y: number;
+    readonly active: boolean;
+  }
+
+  const HOLD_ACTIVATE_MS = 140;
+  const MOVE_ACTIVATE_PX = 6;
 
   let {
     inventory,
@@ -35,9 +49,11 @@
   } = $props();
 
   let selectedId = $state<string | null>(null);
-  let draggingId = $state<string | null>(null);
+  let dragState = $state<PointerDragState | null>(null);
   let dragOverId = $state<string | null>(null);
   let confirmSellId = $state<string | null>(null);
+  let holdTimer: number | null = null;
+  let suppressNextClick = false;
 
   const items = $derived<Readonly<ArrayLike<InventoryCreature>>>(inventory?.items ?? []);
   const maxSlots = $derived(inventory?.maxSlots ?? 24);
@@ -50,61 +66,147 @@
       ? Array.from(items).find(item => canMergeCreatures(selectedCreature, item)) ?? null
       : null,
   );
+  const draggingCreature = $derived(
+    dragState?.active
+      ? Array.from(items).find(item => item.id === dragState?.creatureId) ?? null
+      : null,
+  );
   const highestBySpecies = $derived(inventory?.highestBySpecies ?? {});
 
+  // eslint-disable-next-line functional/functional-parameters -- Clear pending hold timer when gesture ends or component unmounts.
+  function clearHoldTimer() {
+    // eslint-disable-next-line functional/no-conditional-statements -- Guard clearTimeout when no hold timer is active.
+    if (holdTimer !== null) {
+      window.clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+  }
+
+  // eslint-disable-next-line functional/functional-parameters -- Reset all pointer drag state cleanly.
+  function resetDrag() {
+    clearHoldTimer();
+    dragState = null;
+    dragOverId = null;
+  }
+
+  onDestroy(() => {
+    clearHoldTimer();
+  });
+
+  function findDropTargetId(source: InventoryCreature, clientX: number, clientY: number): string | null {
+    const candidateId = document
+      .elementFromPoint(clientX, clientY)
+      ?.closest('[data-creature-id]')
+      ?.getAttribute('data-creature-id') ?? null;
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore pointer positions outside a creature slot.
+    if (!candidateId || candidateId === source.id) return null;
+    const target = Array.from(items).find(item => item.id === candidateId) ?? null;
+    return target && canMergeCreatures(source, target) ? target.id : null;
+  }
+
+  // eslint-disable-next-line functional/prefer-immutable-types -- Native browser PointerEvent carries pointer coordinates and type at the DOM gesture boundary.
+  function handleSlotPointerDown(creature: InventoryCreature, event: PointerEvent) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore non-primary mouse buttons or gestures while an API call is busy.
+    if (busy || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    clearHoldTimer();
+    suppressNextClick = false;
+    dragOverId = null;
+    const pointerId = event.pointerId;
+    dragState = {
+      pointerId,
+      creatureId: creature.id,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: event.clientX,
+      y: event.clientY,
+      active: false,
+    };
+    holdTimer = window.setTimeout(() => {
+      holdTimer = null;
+      // eslint-disable-next-line functional/no-conditional-statements -- Activate hold-to-drag if the pointer is still pressed.
+      if (dragState && dragState.pointerId === pointerId && !dragState.active) {
+        dragState = { ...dragState, active: true };
+        selectedId = null;
+        confirmSellId = null;
+      }
+    }, HOLD_ACTIVATE_MS);
+  }
+
+  // eslint-disable-next-line functional/prefer-immutable-types -- Native browser PointerEvent provides live touch/mouse coordinates for floating drag ghost.
+  function handleWindowPointerMove(event: PointerEvent) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Only track the active pointer that started the hold gesture.
+    if (!dragState || event.pointerId !== dragState.pointerId) return;
+    const dx = event.clientX - dragState.startX;
+    const dy = event.clientY - dragState.startY;
+    const movedEnough = Math.hypot(dx, dy) >= MOVE_ACTIVATE_PX;
+    const nextActive = dragState.active || movedEnough;
+    // eslint-disable-next-line functional/no-conditional-statements -- Clear hold timer as soon as movement initiates drag mode.
+    if (nextActive && !dragState.active) {
+      clearHoldTimer();
+      selectedId = null;
+      confirmSellId = null;
+    }
+    dragState = {
+      ...dragState,
+      x: event.clientX,
+      y: event.clientY,
+      active: nextActive,
+    };
+    // eslint-disable-next-line functional/no-conditional-statements -- Hit-test compatible merge slots only while actively dragging.
+    if (nextActive) {
+      const source = Array.from(items).find(item => item.id === dragState?.creatureId) ?? null;
+      dragOverId = source ? findDropTargetId(source, event.clientX, event.clientY) : null;
+    }
+  }
+
+  // eslint-disable-next-line functional/prefer-immutable-types -- Native browser PointerEvent signals drop completion.
+  function handleWindowPointerUp(event: PointerEvent) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Ignore releases from unrelated pointers.
+    if (!dragState || event.pointerId !== dragState.pointerId) return;
+    const finished = dragState;
+    const source = Array.from(items).find(item => item.id === finished.creatureId) ?? null;
+    const targetId = finished.active && source
+      ? (dragOverId ?? findDropTargetId(source, event.clientX, event.clientY))
+      : null;
+    resetDrag();
+    // eslint-disable-next-line functional/no-conditional-statements -- Suppress synthetic click after a drag gesture and trigger merge if dropped onto a twin.
+    if (finished.active) {
+      suppressNextClick = true;
+      setTimeout(() => {
+        suppressNextClick = false;
+      }, 0);
+      // eslint-disable-next-line functional/no-conditional-statements -- Execute merge when dropped onto a valid compatible twin.
+      if (source && targetId && !busy) {
+        selectedId = null;
+        confirmSellId = null;
+        onmerge(source.id, targetId);
+      }
+    }
+  }
+
+  // eslint-disable-next-line functional/prefer-immutable-types -- Native browser PointerEvent cancels drag cleanly when interrupted by OS gestures.
+  function handleWindowPointerCancel(event: PointerEvent) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Cancel only when the tracked pointer is interrupted.
+    if (!dragState || event.pointerId !== dragState.pointerId) return;
+    resetDrag();
+  }
+
   function handleSlotClick(creature: InventoryCreature) {
+    // eslint-disable-next-line functional/no-conditional-statements -- Consume the trailing click fired right after a pointer drag release.
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
+    }
     // eslint-disable-next-line functional/no-conditional-statements -- Ignore clicks while a merge or sell API request is in flight.
     if (busy) return;
-    // eslint-disable-next-line functional/no-conditional-statements -- Clicking the selected creature again deselects it.
+    // eslint-disable-next-line functional/no-conditional-statements -- Short tap toggles creature inspection for selling or info.
     if (selectedCreature && selectedCreature.id === creature.id) {
       selectedId = null;
       confirmSellId = null;
       return;
     }
-    // eslint-disable-next-line functional/no-conditional-statements -- Tapping a matching twin merges immediately!
-    if (selectedCreature && canMergeCreatures(selectedCreature, creature)) {
-      const firstId = selectedCreature.id;
-      selectedId = null;
-      confirmSellId = null;
-      onmerge(firstId, creature.id);
-      return;
-    }
     selectedId = creature.id;
     confirmSellId = null;
-  }
-
-  // eslint-disable-next-line functional/prefer-immutable-types -- Native browser DragEvent exposes mutable dataTransfer payload at the DOM drag boundary.
-  function startDrag(creatureId: string, event: DragEvent) {
-    draggingId = creatureId;
-    selectedId = creatureId;
-    void (event.dataTransfer && (event.dataTransfer.effectAllowed = 'move', event.dataTransfer.setData('text/plain', creatureId)));
-  }
-
-  // eslint-disable-next-line functional/prefer-immutable-types -- Native browser DragEvent requires preventDefault() to accept a merge drop.
-  function allowDrop(target: InventoryCreature, event: DragEvent) {
-    const source = draggingId ? Array.from(items).find(item => item.id === draggingId) ?? null : null;
-    void (source && canMergeCreatures(source, target) && (event.preventDefault(), dragOverId = target.id));
-  }
-
-  // eslint-disable-next-line functional/prefer-immutable-types -- Native browser DragEvent carries the dragged creature ID on drop.
-  function finishDrop(target: InventoryCreature, event: DragEvent) {
-    event.preventDefault();
-    const sourceId = draggingId || event.dataTransfer?.getData('text/plain') || '';
-    const source = sourceId ? Array.from(items).find(item => item.id === sourceId) ?? null : null;
-    draggingId = null;
-    dragOverId = null;
-    // eslint-disable-next-line functional/no-conditional-statements -- Merge when dropped onto a compatible twin.
-    if (source && canMergeCreatures(source, target) && !busy) {
-      selectedId = null;
-      confirmSellId = null;
-      onmerge(source.id, target.id);
-    }
-  }
-
-  // eslint-disable-next-line functional/functional-parameters -- Clear drag highlights when a drag gesture finishes.
-  function endDrag() {
-    draggingId = null;
-    dragOverId = null;
   }
 
   function triggerSell(creature: InventoryCreature) {
@@ -119,13 +221,19 @@
   }
 </script>
 
-<!-- eslint-disable functional/functional-parameters, functional/prefer-immutable-types -- Interactive creature slots, DragEvent handlers, merge buttons, and sell actions update local selection and dispatch API callbacks. -->
-<section class="inventory-stage" aria-labelledby="inventory-heading">
+<!-- eslint-disable functional/functional-parameters, functional/prefer-immutable-types -- Interactive creature slots, PointerEvent hold-and-move drag handlers, merge buttons, and sell actions update local state and dispatch API callbacks. -->
+<svelte:window
+  onpointermove={handleWindowPointerMove}
+  onpointerup={handleWindowPointerUp}
+  onpointercancel={handleWindowPointerCancel}
+/>
+
+<section class="inventory-stage" class:is-dragging-any={Boolean(draggingCreature)} aria-labelledby="inventory-heading">
   <header class="inv-header">
     <div>
-      <p class="inv-eyebrow">CREATURE INVENTORY · MERGE &amp; SELL</p>
+      <p class="inv-eyebrow">CREATURE INVENTORY · HOLD &amp; MOVE TO MERGE</p>
       <h2 id="inventory-heading">Saved friends<span class="heading-dot">.</span></h2>
-      <p class="inv-subtitle">Finish activities before they get eaten to rescue creatures. Merge twins to level up and sell for more yen!</p>
+      <p class="inv-subtitle">Hold &amp; drag matching friends onto each other to evolve them! Tap any friend to check details or sell for allowance yen.</p>
     </div>
     <div class="inv-header-pills">
       <span class="slot-pill" class:is-full={items.length >= maxSlots}>
@@ -149,10 +257,10 @@
     {@const nextStage = creatureStageInfo(firstPair.species, firstPair.level + 1)}
     <div class="quick-merge-bar" role="status">
       <div class="qm-copy">
-        <span class="qm-sparkle" aria-hidden="true">✨</span>
+        <span class="qm-sparkle" aria-hidden="true">👆</span>
         <span>
-          <strong>Twins ready to merge!</strong>
-          Combine two Lv.{firstPair.level} {pairSpec.label}s into <b>{nextStage.badge} {nextStage.name}</b> ({formatYen(nextStage.sellYen)})
+          <strong>Hold &amp; move twins to merge!</strong>
+          Drag a Lv.{firstPair.level} {pairSpec.label} onto its twin to evolve into <b>{nextStage.badge} {nextStage.name}</b> ({formatYen(nextStage.sellYen)})
         </span>
       </div>
       <button
@@ -161,7 +269,7 @@
         disabled={busy}
         onclick={() => { selectedId = null; onmerge(firstPair.firstId, firstPair.secondId); }}
       >
-        ✨ Merge now
+        ✨ Quick merge
       </button>
     </div>
   {/if}
@@ -185,7 +293,7 @@
           <p class="inspector-source">
             From <strong>{selectedCreature.sourceLabel || 'today’s rhythm'}</strong>
             {#if nextStage && bonusDelta > 0}
-              · Merge 2 to evolve into <b>{nextStage.name}</b> ({formatYen(nextStage.sellYen)}, +{formatYen(bonusDelta)} bonus!)
+              · Hold &amp; drag onto a twin to evolve into <b>{nextStage.name}</b> ({formatYen(nextStage.sellYen)}, +{formatYen(bonusDelta)} bonus!)
             {:else}
               · <b>Max level!</b> Ready for top allowance value.
             {/if}
@@ -201,7 +309,7 @@
             disabled={busy}
             onclick={() => { const a = selectedCreature.id; const b = selectedTwin.id; selectedId = null; onmerge(a, b); }}
           >
-            ✨ Merge with twin → Lv.{selectedCreature.level + 1}
+            ✨ Merge → Lv.{selectedCreature.level + 1}
           </button>
         {/if}
         <button
@@ -227,11 +335,11 @@
     <div class="empty-box">
       <div class="empty-parade" aria-hidden="true">
         <CreatureAvatar species="capybara" level={1} mood="idle" size={56} />
-        <CreatureAvatar species="mochi" level={2} mood="rescued" size={56} />
-        <CreatureAvatar species="squirrel" level={3} mood="idle" size={56} />
+        <CreatureAvatar species="mochi" level={3} mood="rescued" size={56} />
+        <CreatureAvatar species="cat" level={1} mood="idle" size={56} />
       </div>
       <h3>Your creature box is ready!</h3>
-      <p>Finish an activity on Today’s Elastic Day before it gets eaten to rescue your first friend. Collect matching friends to merge and sell for allowance yen.</p>
+      <p>Finish an activity on Today’s Elastic Day before it gets eaten to rescue your first friend. Hold &amp; drag matching friends together to evolve and sell for allowance yen.</p>
       {#if onopenday}
         <button type="button" class="btn-merge-now" onclick={onopenday}>🌈 Go to Today’s Elastic Day</button>
       {/if}
@@ -243,38 +351,42 @@
         {@const stage = creatureStageInfo(creature.species, creature.level)}
         {@const sellYen = creatureSellValueYen(creature.level)}
         {@const isSelected = selectedCreature?.id === creature.id}
-        {@const isCompatible = Boolean(selectedCreature && canMergeCreatures(selectedCreature, creature))}
+        {@const isDragSource = draggingCreature?.id === creature.id}
+        {@const isDragTarget = Boolean(draggingCreature && canMergeCreatures(draggingCreature, creature))}
+        {@const isSelectedTwin = Boolean(!draggingCreature && selectedCreature && canMergeCreatures(selectedCreature, creature))}
+        {@const isDropHovered = dragOverId === creature.id}
         {@const isJustMerged = recentMergeId === creature.id}
         <button
           type="button"
+          data-creature-id={creature.id}
           class="creature-slot"
           class:is-selected={isSelected}
-          class:is-compatible={isCompatible}
-          class:is-drag-over={dragOverId === creature.id}
+          class:is-drag-source={isDragSource}
+          class:is-compatible={isDragTarget || isSelectedTwin}
+          class:is-drag-over={isDropHovered}
           class:is-popped={isJustMerged}
           style={`--slot-tint:${spec.tint}; --slot-accent:${spec.accent}`}
-          draggable="true"
           disabled={busy}
+          onpointerdown={event => handleSlotPointerDown(creature, event)}
           onclick={() => handleSlotClick(creature)}
-          ondragstart={event => startDrag(creature.id, event)}
-          ondragover={event => allowDrop(creature, event)}
-          ondragleave={() => { void (dragOverId === creature.id && (dragOverId = null)); }}
-          ondrop={event => finishDrop(creature, event)}
-          ondragend={endDrag}
           aria-pressed={isSelected}
-          aria-label={`${stage.name}, Level ${creature.level}, sells for ${formatYen(sellYen)}${isCompatible ? ', tap to merge' : ''}`}
+          aria-label={`${stage.name}, Level ${creature.level}, sells for ${formatYen(sellYen)}${isDragTarget ? ', drop here to merge' : isSelectedTwin ? ', drag matching twin here to merge' : ''}`}
         >
           <span class="slot-lv">Lv.{creature.level}</span>
           <span class="slot-price">{formatYen(sellYen)}</span>
           <CreatureAvatar
             species={creature.species}
             level={creature.level}
-            mood={isCompatible || isJustMerged ? 'running' : 'idle'}
-            size={60}
+            mood={isDropHovered || isDragTarget || isJustMerged ? 'running' : 'idle'}
+            size={62}
           />
           <strong class="slot-name">{stage.name}</strong>
-          {#if isCompatible}
-            <span class="merge-hint-tag">Tap to merge! ✨</span>
+          {#if isDropHovered}
+            <span class="merge-hint-tag is-hot">Release to merge! ✨</span>
+          {:else if isDragTarget}
+            <span class="merge-hint-tag">Drop here! ✨</span>
+          {:else if isSelectedTwin}
+            <span class="merge-hint-tag is-soft">Hold &amp; drag ✨</span>
           {:else}
             <span class="slot-sub">{stage.badge} {spec.label}</span>
           {/if}
@@ -312,6 +424,33 @@
   </div>
 </section>
 
+<!-- Floating Ghost Card during Hold & Move -->
+{#if draggingCreature && dragState}
+  {@const ghostSpec = CREATURE_CATALOG[draggingCreature.species]}
+  {@const ghostStage = creatureStageInfo(draggingCreature.species, draggingCreature.level)}
+  {@const nextGhostStage = draggingCreature.level < MAX_CREATURE_LEVEL
+    ? creatureStageInfo(draggingCreature.species, draggingCreature.level + 1)
+    : null}
+  <div
+    class="drag-ghost"
+    class:is-merge-locked={dragOverId !== null}
+    style={`--gx:${dragState.x}px; --gy:${dragState.y}px; --ghost-tint:${ghostSpec.tint}; --ghost-accent:${ghostSpec.accent}`}
+    aria-hidden="true"
+  >
+    {#if dragOverId !== null && nextGhostStage}
+      <span class="ghost-evolve-pill">✨ → Lv.{nextGhostStage.level} {nextGhostStage.name}</span>
+    {/if}
+    <span class="ghost-lv">Lv.{draggingCreature.level}</span>
+    <CreatureAvatar
+      species={draggingCreature.species}
+      level={draggingCreature.level}
+      mood="running"
+      size={68}
+    />
+    <strong class="ghost-name">{ghostStage.name}</strong>
+  </div>
+{/if}
+
 <style>
   .inventory-stage {
     margin-top: 24px;
@@ -323,6 +462,11 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+  }
+  .inventory-stage.is-dragging-any {
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grabbing;
   }
   .inv-header {
     display: flex;
@@ -512,7 +656,12 @@
     background: var(--slot-tint);
     border: 2px solid var(--border);
     text-align: center;
-    transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease, opacity .18s ease;
   }
   .creature-slot:hover {
     transform: translateY(-2px);
@@ -524,15 +673,24 @@
     box-shadow: 0 0 0 3px rgba(73, 63, 60, .16);
     transform: translateY(-3px);
   }
+  .creature-slot.is-drag-source {
+    opacity: .34;
+    border-style: dashed;
+    border-color: var(--slot-accent);
+    transform: scale(.94);
+    box-shadow: none;
+  }
   .creature-slot.is-compatible {
     border-color: #e6a117;
     background: linear-gradient(155deg, #fff9d6 0%, var(--slot-tint) 100%);
     box-shadow: 0 0 0 3px rgba(240, 180, 41, .35);
-    animation: mergeGlow 1.3s ease-in-out infinite;
+    animation: mergeGlow 1.2s ease-in-out infinite;
   }
   .creature-slot.is-drag-over {
-    transform: scale(1.06);
+    transform: scale(1.08);
     border-color: #d97706;
+    background: linear-gradient(155deg, #ffef9f 0%, var(--slot-tint) 100%);
+    box-shadow: 0 0 0 5px rgba(245, 158, 11, .45), 0 12px 24px rgba(217, 119, 6, .24);
   }
   .creature-slot.is-popped {
     animation: mergePop .55s cubic-bezier(.22, 1.4, .36, 1);
@@ -578,6 +736,70 @@
     color: #5a3804;
     font-size: 10px;
     font-weight: 800;
+  }
+  .merge-hint-tag.is-hot {
+    background: #f59e0b;
+    color: #ffffff;
+  }
+  .merge-hint-tag.is-soft {
+    background: rgba(255, 212, 71, .6);
+    color: #6b4305;
+  }
+
+  .drag-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 90;
+    width: 126px;
+    padding: 22px 10px 10px;
+    border-radius: 22px;
+    background: var(--ghost-tint);
+    border: 2.5px solid var(--ghost-accent);
+    box-shadow: 0 20px 38px rgba(73, 63, 60, .28);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    pointer-events: none;
+    transform: translate3d(calc(var(--gx) - 50%), calc(var(--gy) - 58%), 0) scale(1.08) rotate(-3deg);
+    will-change: transform;
+  }
+  .drag-ghost.is-merge-locked {
+    border-color: #f59e0b;
+    box-shadow: 0 0 0 4px rgba(250, 204, 21, .5), 0 22px 42px rgba(217, 119, 6, .35);
+    transform: translate3d(calc(var(--gx) - 50%), calc(var(--gy) - 62%), 0) scale(1.12) rotate(0deg);
+  }
+  .ghost-evolve-pill {
+    position: absolute;
+    top: -15px;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #f59e0b;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 800;
+    box-shadow: 0 4px 10px rgba(217, 119, 6, .3);
+  }
+  .ghost-lv {
+    position: absolute;
+    top: 7px;
+    left: 8px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(73, 63, 60, .9);
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 800;
+  }
+  .ghost-name {
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--ink);
+    text-align: center;
   }
 
   .empty-box {

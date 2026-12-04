@@ -28,7 +28,7 @@ async function fixture(t:TestContext,extraBindings:Readonly<Record<string,string
  // eslint-disable-next-line functional/prefer-immutable-types -- Retain the native D1 database handle used by this isolated test environment.
  const db=await mf.getD1Database('DB');
  // eslint-disable-next-line functional/no-loop-statements -- Read and apply migration files in order against this isolated D1 environment.
- for(const file of ['0001_events.sql','0002_family_auth.sql','0003_web_push.sql','0004_roulettes.sql','0005_activity_plans.sql','0006_mascot.sql','0007_elastic_day.sql','0008_allowance_wallet.sql','0009_creature_inventory.sql']){
+ for(const file of ['0001_events.sql','0002_family_auth.sql','0003_web_push.sql','0004_roulettes.sql','0005_activity_plans.sql','0006_mascot.sql','0007_elastic_day.sql','0008_allowance_wallet.sql','0009_creature_inventory.sql','0010_add_cat_species.sql']){
   const source=await readFile(new URL('../migrations/'+file,import.meta.url),'utf8');
   const migration=source.split('\n').reduce(migrationLine,{pending:'',statements:{},count:0});
   // eslint-disable-next-line functional/no-loop-statements -- Await each D1 schema write before applying dependent migration statements.

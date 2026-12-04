@@ -1,6 +1,6 @@
 import { clamp } from 'ramda';
 
-export type CreatureSpeciesId = 'capybara' | 'mochi' | 'squirrel' | 'chick' | 'bunny' | 'seal';
+export type CreatureSpeciesId = 'capybara' | 'mochi' | 'squirrel' | 'chick' | 'bunny' | 'cat' | 'seal';
 export type CreatureStatus = 'in_inventory' | 'merged' | 'sold';
 
 export interface CreatureStage {
@@ -60,9 +60,9 @@ export const CREATURE_SPECIES_LIST: Readonly<ArrayLike<CreatureSpeciesId>> = [
   'capybara',
   'mochi',
   'squirrel',
-  'chick',
   'bunny',
-  'seal',
+  'chick',
+  'cat',
 ];
 
 export const CREATURE_CATALOG: Readonly<Record<CreatureSpeciesId, CreatureSpeciesSpec>> = {
@@ -74,24 +74,24 @@ export const CREATURE_CATALOG: Readonly<Record<CreatureSpeciesId, CreatureSpecie
     tint: '#f8eadc',
     stages: [
       { level: 1, name: 'Baby Capy', badge: '🌱', sellYen: 10 },
-      { level: 2, name: 'Yuzu Capy', badge: '🍊', sellYen: 25 },
-      { level: 3, name: 'Onsen Capy', badge: '♨️', sellYen: 60 },
-      { level: 4, name: 'Royal Capy', badge: '👑', sellYen: 140 },
-      { level: 5, name: 'Golden Capy', badge: '✨', sellYen: 320 },
+      { level: 2, name: 'Adult Capy', badge: '🌿', sellYen: 25 },
+      { level: 3, name: 'Yuzu Capy', badge: '🍊', sellYen: 60 },
+      { level: 4, name: 'Tub Capy', badge: '🛁', sellYen: 140 },
+      { level: 5, name: 'Onsen Capy', badge: '♨️', sellYen: 320 },
     ],
   },
   mochi: {
     id: 'mochi',
-    label: 'Mochi',
-    emoji: '🍡',
+    label: 'Bun & Pudding',
+    emoji: '🥟',
     accent: '#e7a9b8',
     tint: '#fff0f3',
     stages: [
-      { level: 1, name: 'Mini Mochi', badge: '☁️', sellYen: 10 },
-      { level: 2, name: 'Berry Daifuku', badge: '🍓', sellYen: 25 },
-      { level: 3, name: 'Kagami Mochi', badge: '🍊', sellYen: 60 },
-      { level: 4, name: 'Moon Dango', badge: '🌙', sellYen: 140 },
-      { level: 5, name: 'Rainbow Mochi', badge: '🌈', sellYen: 320 },
+      { level: 1, name: 'Steamed Bun', badge: '☁️', sellYen: 10 },
+      { level: 2, name: 'Warm Bun', badge: '♨️', sellYen: 25 },
+      { level: 3, name: 'Sakura Pudding', badge: '🍮', sellYen: 60 },
+      { level: 4, name: 'Royal Pudding', badge: '👑', sellYen: 140 },
+      { level: 5, name: 'Rainbow Pudding', badge: '🌈', sellYen: 320 },
     ],
   },
   squirrel: {
@@ -101,25 +101,25 @@ export const CREATURE_CATALOG: Readonly<Record<CreatureSpeciesId, CreatureSpecie
     accent: '#d58b5c',
     tint: '#fcece1',
     stages: [
-      { level: 1, name: 'Acorn Squirrel', badge: '🌰', sellYen: 10 },
-      { level: 2, name: 'Puffy Cheeks', badge: '🥜', sellYen: 25 },
+      { level: 1, name: 'Forest Squirrel', badge: '🌰', sellYen: 10 },
+      { level: 2, name: 'Acorn Squirrel', badge: '🥜', sellYen: 25 },
       { level: 3, name: 'Pastry Squirrel', badge: '🧁', sellYen: 60 },
-      { level: 4, name: 'Airship Squirrel', badge: '🎈', sellYen: 140 },
+      { level: 4, name: 'Royal Squirrel', badge: '👑', sellYen: 140 },
       { level: 5, name: 'Starlight Squirrel', badge: '🌟', sellYen: 320 },
     ],
   },
   chick: {
     id: 'chick',
-    label: 'Chick',
-    emoji: '🐣',
+    label: 'Bath Duck',
+    emoji: '🐥',
     accent: '#eac25a',
     tint: '#fef8dc',
     stages: [
-      { level: 1, name: 'Tiny Chick', badge: '🥚', sellYen: 10 },
-      { level: 2, name: 'Fluffy Chick', badge: '🌼', sellYen: 25 },
-      { level: 3, name: 'Sunhat Chick', badge: '👒', sellYen: 60 },
-      { level: 4, name: 'Cloud Chick', badge: '☁️', sellYen: 140 },
-      { level: 5, name: 'Sun King Chick', badge: '☀️', sellYen: 320 },
+      { level: 1, name: 'Bath Duck', badge: '🫧', sellYen: 10 },
+      { level: 2, name: 'Yuzu Duck', badge: '🍊', sellYen: 25 },
+      { level: 3, name: 'Onsen Duck', badge: '♨️', sellYen: 60 },
+      { level: 4, name: 'Royal Duck', badge: '👑', sellYen: 140 },
+      { level: 5, name: 'Starlight Duck', badge: '✨', sellYen: 320 },
     ],
   },
   bunny: {
@@ -129,31 +129,45 @@ export const CREATURE_CATALOG: Readonly<Record<CreatureSpeciesId, CreatureSpecie
     accent: '#c7a4d6',
     tint: '#f6effa',
     stages: [
-      { level: 1, name: 'Pebble Bunny', badge: '🌸', sellYen: 10 },
+      { level: 1, name: 'Forest Bunny', badge: '🌸', sellYen: 10 },
       { level: 2, name: 'Clover Bunny', badge: '🍀', sellYen: 25 },
       { level: 3, name: 'Tea Bunny', badge: '🫖', sellYen: 60 },
-      { level: 4, name: 'Moon Bunny', badge: '🌙', sellYen: 140 },
+      { level: 4, name: 'Royal Bunny', badge: '👑', sellYen: 140 },
       { level: 5, name: 'Starlight Bunny', badge: '💫', sellYen: 320 },
+    ],
+  },
+  cat: {
+    id: 'cat',
+    label: 'Glasses Cat',
+    emoji: '🐱',
+    accent: '#9b8ec4',
+    tint: '#f2effa',
+    stages: [
+      { level: 1, name: 'Glasses Cat', badge: '👓', sellYen: 10 },
+      { level: 2, name: 'Dash Cat', badge: '⚡', sellYen: 25 },
+      { level: 3, name: 'Ace Cat', badge: '🏅', sellYen: 60 },
+      { level: 4, name: 'Royal Cat', badge: '👑', sellYen: 140 },
+      { level: 5, name: 'Rainbow Cat', badge: '🌈', sellYen: 320 },
     ],
   },
   seal: {
     id: 'seal',
-    label: 'Seal',
-    emoji: '🦭',
+    label: 'Glasses Cat',
+    emoji: '🐱',
     accent: '#8cb8cc',
     tint: '#ebf5fa',
     stages: [
-      { level: 1, name: 'Snow Seal', badge: '❄️', sellYen: 10 },
-      { level: 2, name: 'Ribbon Seal', badge: '🎀', sellYen: 25 },
-      { level: 3, name: 'Ice Cream Seal', badge: '🍦', sellYen: 60 },
-      { level: 4, name: 'Aurora Seal', badge: '🌌', sellYen: 140 },
-      { level: 5, name: 'Crystal Seal', badge: '💎', sellYen: 320 },
+      { level: 1, name: 'Glasses Cat', badge: '👓', sellYen: 10 },
+      { level: 2, name: 'Dash Cat', badge: '⚡', sellYen: 25 },
+      { level: 3, name: 'Ace Cat', badge: '🏅', sellYen: 60 },
+      { level: 4, name: 'Royal Cat', badge: '👑', sellYen: 140 },
+      { level: 5, name: 'Rainbow Cat', badge: '🌈', sellYen: 320 },
     ],
   },
 };
 
 export function isCreatureSpecies(value: unknown): value is CreatureSpeciesId {
-  return typeof value === 'string' && Array.from(CREATURE_SPECIES_LIST).includes(value as CreatureSpeciesId);
+  return typeof value === 'string' && value in CREATURE_CATALOG;
 }
 
 export function normalizeCreatureLevel(level: number): number {
